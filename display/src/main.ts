@@ -1,0 +1,61 @@
+/**
+ * 반납기 화면 진입점.
+ *
+ *   /                 기기·승인 서버에 연결 (기본 http://localhost:8787, ?kiosk=주소 로 변경)
+ *   /?mock            서버·체인 없이 화면만
+ *   /?panel           시연용 조작판 표시 (?mock이면 항상 표시)
+ *   /?ratio=21:9      화면 비율 (기본 16:9, fill이면 창을 꽉 채움)
+ */
+import "./polyfill";
+import "./style.css";
+
+import { type Driver, startKiosk, startMock } from "./feed";
+import { type DisplayEvent, initialState, reduce } from "./machine";
+import { mountPanel } from "./panel";
+import { type ViewConfig, render, updateCountdowns } from "./view";
+
+const params = new URLSearchParams(location.search);
+const mock = params.has("mock");
+const kioskUrl = (params.get("kiosk") ?? import.meta.env.VITE_KIOSK_URL ?? (location.port === "5173" ? "http://localhost:8787" : location.origin)).replace(/\/$/, "");
+
+const root = document.getElementById("screen")!;
+
+// 화면 비율. 기본은 가로로 긴 16:9, ?ratio=21:9 처럼 바꾸거나 ?ratio=fill 로 창을 꽉 채운다.
+const ratio = params.get("ratio") ?? import.meta.env.VITE_SCREEN_RATIO ?? "16:9";
+const [ratioW, ratioH] = ratio.split(/[:/x]/).map(Number);
+if (ratio === "fill") root.classList.add("fill");
+else if (ratioW > 0 && ratioH > 0) document.documentElement.style.setProperty("--ratio", `${ratioW} / ${ratioH}`);
+const view: ViewConfig = { unit: import.meta.env.VITE_TOKEN_UNIT ?? "토큰", mock };
+let state = initialState;
+let painted = "";
+
+function paint() {
+  const html = render(state, view);
+  if (html === painted) return;
+  painted = html;
+  root.innerHTML = html;
+  updateCountdowns(root, Date.now());
+}
+
+function dispatch(event: DisplayEvent) {
+  const next = reduce(state, event);
+  if (next === state) return;
+  state = next;
+  paint();
+}
+
+const getState = () => state;
+const driver: Driver = mock
+  ? startMock(getState, dispatch)
+  : startKiosk(kioskUrl, getState, dispatch, (config) => {
+      if (config.unit) view.unit = config.unit;
+      paint();
+    });
+
+paint();
+setInterval(() => {
+  dispatch({ type: "tick", now: Date.now() });
+  updateCountdowns(root, Date.now());
+}, 250);
+
+if (mock || params.has("panel")) mountPanel(document.getElementById("panel")!, driver, getState);

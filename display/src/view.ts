@@ -1,0 +1,268 @@
+/**
+ * 상태 → 화면 HTML. 상태가 같으면 같은 문자열이 나온다.
+ * 남은 시간처럼 매초 바뀌는 숫자는 data-until 속성만 남기고 main.ts가 채운다.
+ */
+import qrcode from "qrcode-generator";
+
+import { ITEM_LABELS, type QuoteLine } from "../../sdk/return-vault";
+import {
+  DONE_AFTER_MS,
+  type DisplayState,
+  type NoRewardReason,
+  formatAmount,
+  quoteOf,
+  rewardBlock,
+  shortAddress,
+} from "./machine";
+
+export interface ViewConfig {
+  /** 금액 뒤에 붙는 단위. */
+  unit: string;
+  /** 시연 모드 표시. */
+  mock: boolean;
+}
+
+const esc = (text: string) =>
+  text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+const ICONS: Record<number, string> = {
+  0: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12l-1.6 16H7.6L6 4z"/><path d="M6.5 9h11"/></svg>',
+  1: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18a9 9 0 0 1-18 0z"/><path d="M8.5 20h7"/></svg>',
+};
+const CHECK =
+  '<svg class="check" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29"/><path d="M19 33.5l9 9 17-19"/></svg>';
+
+const REASONS: Record<NoRewardReason, { title: string; detail: string }> = {
+  closed: { title: "보상 접수가 마감되었습니다", detail: "용기는 정상적으로 반납되었습니다." },
+  budget: { title: "보상 예산이 모두 소진되었습니다", detail: "용기는 정상적으로 반납되었습니다." },
+  limit: { title: "이 기기의 보상 한도에 도달했습니다", detail: "용기는 정상적으로 반납되었습니다." },
+  unclaimed: { title: "보상 수령 시간이 지났습니다", detail: "용기는 정상적으로 반납되었습니다." },
+  error: { title: "보상을 처리하지 못했습니다", detail: "반납은 기록되었습니다. 운영자에게 문의해 주세요." },
+};
+
+const qrCache = new Map<string, string>();
+function qrSvg(text: string): string {
+  const cached = qrCache.get(text);
+  if (cached) return cached;
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  let path = "";
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) if (qr.isDark(r, c)) path += `M${c} ${r}h1v1h-1z`;
+  }
+  const svg = `<svg class="qr" viewBox="-2 -2 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="지갑 연결 QR"><path d="${path}"/></svg>`;
+  if (qrCache.size > 8) qrCache.clear();
+  qrCache.set(text, svg);
+  return svg;
+}
+
+export function render(state: DisplayState, cfg: ViewConfig): string {
+  const { screen, campaign } = state;
+  const decimals = campaign?.decimals ?? 0;
+  const money = (amount: bigint) => formatAmount(amount, decimals);
+  const unit = esc(cfg.unit);
+
+  const rows = (itemTypes: number[], lines: QuoteLine[] | null) => {
+    // 단가를 아직 못 읽었으면 개수만 보여준다
+    const list =
+      lines ??
+      [...new Set(itemTypes)].sort().map((t) => ({
+        itemType: t,
+        label: ITEM_LABELS[t] ?? `품목 ${t}`,
+        count: itemTypes.filter((x) => x === t).length,
+        unitAmount: null,
+        subtotal: null,
+      }));
+    return `<ul class="rows">${list
+      .map(
+        (l) => `<li>
+          <span class="icon">${ICONS[l.itemType] ?? ICONS[0]}</span>
+          <span class="name">${esc(l.label)}</span>
+          <span class="count">${l.count}개</span>
+          <span class="calc">${l.unitAmount === null ? "" : `× ${money(l.unitAmount)}`}</span>
+          <span class="sub">${l.subtotal === null ? "" : money(l.subtotal)}</span>
+        </li>`,
+      )
+      .join("")}</ul>`;
+  };
+
+  const total = (label: string, amount: bigint | null, sign = "") =>
+    `<div class="total">
+      <span class="total-label">${label}</span>
+      <span class="num">${amount === null ? "…" : sign + money(amount)}</span>
+      <span class="unit">${unit}</span>
+    </div>`;
+
+  const rateCard = () => {
+    if (!campaign) return "";
+    const items = campaign.rates
+      .map((rate, t) => ({ rate, t }))
+      .filter(({ rate }) => rate > 0n)
+      .map(
+        ({ rate, t }) =>
+          `<span class="rate"><span class="icon">${ICONS[t] ?? ICONS[0]}</span>${esc(ITEM_LABELS[t] ?? `품목 ${t}`)} <b>${money(rate)}</b></span>`,
+      )
+      .join("");
+    return `<div class="rates"><span class="rates-label">1개당 보상 (${unit})</span>${items}</div>`;
+  };
+
+  const qrCard = (caption: string) => {
+    if (!state.session) return `<aside class="qr-card empty"><p>QR 준비 중…</p></aside>`;
+    return `<aside class="qr-card">
+      ${qrSvg(state.session.qr)}
+      <p class="qr-caption">${caption}</p>
+      <p class="qr-time"><span data-until="${state.session.expiresAt}"></span> 남음</p>
+    </aside>`;
+  };
+
+  const walletChip = (label: string) =>
+    state.wallet ? `<span class="chip"><i>${label}</i>${esc(shortAddress(state.wallet))}</span>` : "";
+
+  const block = rewardBlock(state);
+  let tone = "paper";
+  let main = "";
+  let bar = "";
+
+  switch (screen.kind) {
+    case "idle":
+      if (block) {
+        tone = "muted";
+        main = `<section class="center">
+          <p class="eyebrow">안내</p>
+          <h1>지금은 보상 없이<br />반납만 가능합니다</h1>
+          <p class="lead">${REASONS[block].title}</p>
+        </section>`;
+      } else {
+        main = `<section class="center">
+          <div class="copy">
+            <h1>용기를 투입구에<br />넣어 주세요</h1>
+            <ol class="steps"><li>용기 투입</li><li>카메라로 QR 스캔</li><li>보상 지급</li></ol>
+            ${rateCard()}
+          </div>
+        </section>`;
+      }
+      break;
+
+    case "linked":
+      main = `<section class="center">
+        <p class="status ok">${CHECK}지갑 연결됨 · ${state.wallet ? esc(shortAddress(state.wallet)) : ""}</p>
+        <h1>용기를 투입구에<br />넣어 주세요</h1>
+        ${block ? `<p class="lead warn">${REASONS[block].title} — 보상 없이 반납됩니다</p>` : rateCard()}
+        ${state.session ? `<p class="hint"><span data-until="${state.session.expiresAt}"></span> 안에 투입해 주세요</p>` : ""}
+      </section>`;
+      break;
+
+    case "scanning":
+      main = `<section class="center">
+        <p class="status work"><span class="spinner"></span>인식 중</p>
+        <h1>카메라가 용기를<br />확인하고 있습니다</h1>
+        <p class="lead">잠시만 기다려 주세요. 개수와 보상 금액이 곧 표시됩니다.</p>
+      </section>`;
+      break;
+
+    case "processing": {
+      const quote = quoteOf(state, screen.itemTypes);
+      const count = screen.itemTypes.length;
+      const confirmed = count - screen.pending.length;
+      tone = screen.delayed ? "amber" : "paper";
+      main = `<section class="pair">
+        <div class="receipt">
+          <p class="eyebrow">반납 완료 ${count}개</p>
+          ${rows(screen.itemTypes, quote?.lines ?? null)}
+        </div>
+        <div class="receipt">
+          ${total("받을 보상", quote?.total ?? null)}
+          ${
+            screen.delayed
+              ? `<p class="status wait"><span class="spinner"></span>지급이 늦어지고 있습니다</p>
+                 <p class="lead">반납은 기록되었습니다. 보상은 자동으로 지급되니 기다리지 않으셔도 됩니다. 지갑에서 확인할 수 있습니다.</p>`
+              : `<p class="status work"><span class="spinner"></span>보상 처리 중</p>
+                 <p class="lead">${confirmed > 0 ? `${count}건 중 ${confirmed}건 지급 확인` : "블록체인에서 지급을 확인하고 있습니다"}</p>`
+          }
+        </div>
+      </section>`;
+      break;
+    }
+
+    case "claim": {
+      const quote = quoteOf(state, screen.itemTypes);
+      main = `<section class="split">
+        <div class="receipt">
+          <p class="status ok">${CHECK}인식 완료 · 확인된 용기 ${screen.itemTypes.length}개</p>
+          ${rows(screen.itemTypes, quote?.lines ?? null)}
+          ${total("받을 보상", quote?.total ?? null)}
+        </div>
+        ${qrCard("휴대폰 카메라로 QR을 찍어<br />보상 받을 지갑을 연결하세요")}
+      </section>`;
+      break;
+    }
+
+    case "paid": {
+      const quote = quoteOf(state, screen.itemTypes);
+      tone = "paid";
+      main = `<section class="pair">
+        <div class="receipt">
+          <p class="status done">${CHECK}지급 완료</p>
+          ${total("받은 보상", quote?.total ?? null, "+")}
+        </div>
+        <div class="receipt">
+          ${rows(screen.itemTypes, quote?.lines ?? null)}
+          <p class="lead">감사합니다. 보상은 연결한 지갑에서 확인할 수 있습니다.</p>
+        </div>
+      </section>`;
+      bar = `<div class="countbar" style="animation-duration:${DONE_AFTER_MS}ms"></div>`;
+      break;
+    }
+
+    case "noReward": {
+      const reason = REASONS[screen.reason];
+      tone = "muted";
+      main = `<section class="center">
+        <p class="eyebrow">반납 완료 ${screen.count}개</p>
+        <h1>이번 반납은 보상이<br />지급되지 않습니다</h1>
+        <p class="lead">${reason.title}<br />${reason.detail}</p>
+      </section>`;
+      bar = `<div class="countbar" style="animation-duration:${DONE_AFTER_MS}ms"></div>`;
+      break;
+    }
+  }
+
+  const health = !state.online
+    ? { cls: "off", text: "서버 연결 중…" }
+    : !campaign
+      ? { cls: "off", text: "체인 정보 읽는 중…" }
+      : block
+        ? { cls: "warn", text: "보상 중단" }
+        : { cls: "on", text: "보상 진행 중" };
+
+  const txChip =
+    screen.kind === "paid" && screen.signature
+      ? `<span class="chip"><i>거래</i>${esc(shortAddress(screen.signature))}</span>`
+      : "";
+  const showWallet = screen.kind === "processing" || screen.kind === "paid";
+
+  return `<div class="frame tone-${tone}" data-screen="${screen.kind}">
+    ${tone === "paid" ? '<div class="wash"></div>' : ""}
+    <header>
+      <span class="brand">다회용기 반납기${cfg.mock ? ' <em class="mock">시연 모드</em>' : ""}</span>
+      <span class="health ${health.cls}"><i></i>${health.text}</span>
+    </header>
+    <main>${main}</main>
+    <footer>
+      <span class="chips">${showWallet ? walletChip("받는 지갑") : ""}${txChip}</span>
+      ${campaign ? `<span class="budget">남은 보상 예산 <b>${money(campaign.vaultBalance)}</b> ${unit}</span>` : ""}
+    </footer>
+    ${bar}
+  </div>`;
+}
+
+/** data-until(유닉스 초)이 붙은 요소에 남은 시간을 m:ss로 채운다. */
+export function updateCountdowns(root: ParentNode, nowMs: number) {
+  root.querySelectorAll<HTMLElement>("[data-until]").forEach((el) => {
+    const left = Math.max(0, Math.ceil(Number(el.dataset.until) - nowMs / 1000));
+    const text = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    if (el.textContent !== text) el.textContent = text;
+  });
+}

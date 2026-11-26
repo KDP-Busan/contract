@@ -1,0 +1,44 @@
+{
+  "name": "return-vault",
+  "private": true,
+  "license": "ISC",
+  "scripts": {
+    "build": "anchor build",
+    "test": "anchor test --validator legacy",
+    "test:unit": "mocha --exit -r tsx/cjs tests/wallet_link.ts tests/display_machine.ts",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p display",
+    "demo": "tsx scripts/demo.ts",
+    "demo:local": "bash scripts/demo-local.sh",
+    "display": "vite display",
+    "display:build": "vite build display",
+    "display:local": "bash scripts/display-local.sh",
+    "display:devnet": "bash scripts/display-devnet.sh",
+    "public:devnet": "bash scripts/public-devnet.sh",
+    "devnet:deploy": "bash scripts/devnet-deploy.sh",
+    "devnet:setup": "tsx scripts/devnet-setup.ts",
+    "idl": "mkdir -p sdk/idl && cp target/idl/return_vault.json target/types/return_vault.ts sdk/idl/",
+    "lint:fix": "prettier */*.js \"*/**/*{.js,.ts}\" -w",
+    "lint": "prettier */*.js \"*/**/*{.js,.ts}\" --check"
+  },
+  "dependencies": {
+    "@anchor-lang/core": "^1.2.2",
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "@solana/spl-token": "^0.4.14",
+    "@solana/web3.js": "^1.98.4",
+    "buffer": "^6.0.3",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "@types/bn.js": "^5.1.0",
+    "@types/chai": "^4.3.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.0.0",
+    "chai": "^4.3.4",
+    "mocha": "^11.7.0",
+    "prettier": "^2.6.2",
+    "tsx": "^4.20.0",
+    "typescript": "^5.7.3",
+    "vite": "^8.4.0"
+  }
+}

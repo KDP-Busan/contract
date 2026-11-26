@@ -1,0 +1,14 @@
+{
+  "cluster": "devnet",
+  "rpcUrl": "https://api.devnet.solana.com",
+  "programId": "DwUL8TjXqhejWKg9x5Kt31CoNp41MAGu9YpPT3KNGWGz",
+  "mint": "99ezPjyZ7DcRajxEn2adBhWLPAbYCsqSaztAUA29etFn",
+  "unit": "토큰",
+  "authority": "5MdZW61BuEUfKKVyMKxAg33QRvBuCP4dLUdYDewgVZYp",
+  "settler": "A8AhkbHCLK1Avrpyu14RhfMqQBGazZEisWSThtXYWf71",
+  "deviceKey": "59EnoFwLttZMTkGuLkqpfyJY77jt35PBYaeQasQ3QWcV",
+  "campaignId": "1795716755384",
+  "campaign": "5VW7aZEQjhkjCBKqKzS1A3QGWA1wbJWmVS3JeDirUruT",
+  "vault": "HmqdNbMDgCyFBxCvxWdCmcG9w2dFdFLMztHVj1ypyZ2B",
+  "device": "Eoz71tyVPqFHNDy1dKSJCRSAxhHArnuGviNW5gJgbyGy"
+}

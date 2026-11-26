@@ -1,0 +1,21 @@
+[toolchain]
+package_manager = "npm"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+return_vault = "DwUL8TjXqhejWKg9x5Kt31CoNp41MAGu9YpPT3KNGWGz"
+
+[programs.devnet]
+return_vault = "DwUL8TjXqhejWKg9x5Kt31CoNp41MAGu9YpPT3KNGWGz"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "npx mocha --exit -r tsx/cjs -t 120000 \"tests/**/*.ts\""
+
+[hooks]
