@@ -115,7 +115,7 @@ h1 { font-size: calc(var(--u) * 6.4); line-height: 1.16; font-weight: 800; lette
 .total .num { font-size: calc(var(--u) * 13); font-weight: 800; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
 .total .unit { font-size: calc(var(--u) * 4); font-weight: 700; }
 .tone-paid .pair .receipt:last-child { padding-top: calc(var(--u) * 4); }
-.tone-paid .lead { font-size: calc(var(--u) * 2.1); }
+.tone-paid .lead { font-size: calc(var(--u) * 1.75); white-space: nowrap; max-width: none; }
 .tone-paid .total .num { font-size: calc(var(--u) * 14); }
 
 /* ---------- 상태 표시 ---------- */
