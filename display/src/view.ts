@@ -32,6 +32,14 @@ const ICONS: Record<number, string> = {
 const CHECK =
   '<svg class="check" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29"/><path d="M19 33.5l9 9 17-19"/></svg>';
 
+/** 대기 화면 그림: 컵과 그릇이 투입구로 들어간다. */
+const CONTAINERS = `<svg viewBox="0 0 320 300" aria-hidden="true">
+  <g class="bowl"><path d="M28 150h150a75 75 0 0 1-150 0z"/><path d="M78 232h50"/></g>
+  <g class="cup"><path d="M196 46h96l-13 150h-70z"/><path d="M200 92h88"/></g>
+  <path class="arrow" d="M160 236v26m-11-11 11 11 11-11"/>
+  <rect class="slot" x="52" y="276" width="216" height="14" rx="7"/>
+</svg>`;
+
 const REASONS: Record<NoRewardReason, { title: string; detail: string }> = {
   closed: { title: "보상 접수가 마감되었습니다", detail: "용기는 정상적으로 반납되었습니다." },
   budget: { title: "보상 예산이 모두 소진되었습니다", detail: "용기는 정상적으로 반납되었습니다." },
@@ -135,12 +143,13 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
           <p class="lead">${REASONS[block].title}</p>
         </section>`;
       } else {
-        main = `<section class="center">
+        main = `<section class="split">
           <div class="copy">
             <h1>용기를 투입구에<br />넣어 주세요</h1>
             <ol class="steps"><li>용기 투입</li><li>카메라로 QR 스캔</li><li>보상 지급</li></ol>
             ${rateCard()}
           </div>
+          <aside class="art">${CONTAINERS}</aside>
         </section>`;
       }
       break;

@@ -169,3 +169,16 @@ h1 { font-size: calc(var(--u) * 6.4); line-height: 1.16; font-weight: 800; lette
 #panel button.primary { background: #14201b; color: #fff; border-color: #14201b; }
 #panel .qty { min-width: 1.5em; text-align: center; font-variant-numeric: tabular-nums; font-weight: 700; }
 #panel .note { color: #a33; min-height: 1.2em; }
+
+/* ---------- 대기 화면 그림 ---------- */
+.art { display: grid; place-items: center; }
+.art svg { width: min(100%, calc(var(--u) * 40)); height: auto; fill: none; stroke: var(--ink); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.art .bowl path:first-child { fill: var(--green); stroke: var(--green); }
+.art .bowl path:last-child { stroke: var(--green); }
+.art .cup path:first-child { fill: var(--card); }
+.art .slot { fill: var(--ink); stroke: none; }
+.art .cup { animation: drop 2.6s ease-in-out infinite; }
+.art .bowl { animation: drop 2.6s 0.5s ease-in-out infinite; }
+@keyframes drop { 0%, 100% { transform: translateY(calc(var(--u) * -0.8)); } 50% { transform: translateY(calc(var(--u) * 0.8)); } }
+@container (max-aspect-ratio: 1/1) { .art svg { width: min(70%, calc(var(--u) * 34)); } }
+@media (prefers-reduced-motion: reduce) { .art .cup, .art .bowl { animation: none; } }
