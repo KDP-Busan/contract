@@ -33,7 +33,24 @@ function paint() {
   const html = render(state, view);
   if (html === painted) return;
   painted = html;
-  root.innerHTML = html;
+
+  // 같은 화면 안에서 숫자만 바뀐 경우(예: 남은 예산)에는 바뀐 부분만 갈아 끼운다.
+  // 전체를 다시 그리면 등장 애니메이션이 또 돌아서 화면이 두 번 뜨는 것처럼 보인다.
+  const next = document.createElement("template");
+  next.innerHTML = html;
+  const incoming = next.content.firstElementChild as HTMLElement | null;
+  const current = root.firstElementChild as HTMLElement | null;
+  if (current && incoming && current.dataset.screen === incoming.dataset.screen && current.className === incoming.className) {
+    root.classList.add("still");
+    for (const tag of ["header", "main", "footer"]) {
+      const from = incoming.querySelector(`:scope > ${tag}`);
+      const to = current.querySelector(`:scope > ${tag}`);
+      if (from && to && from.innerHTML !== to.innerHTML) to.replaceWith(from);
+    }
+  } else {
+    root.classList.remove("still");
+    root.innerHTML = html;
+  }
   updateCountdowns(root, Date.now());
 }
 

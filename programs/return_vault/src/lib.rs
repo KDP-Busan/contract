@@ -20,7 +20,7 @@ declare_id!("DwUL8TjXqhejWKg9x5Kt31CoNp41MAGu9YpPT3KNGWGz");
 pub mod return_vault {
     use super::*;
 
-    /// 캠페인과 토큰 볼트를 만든다. 품목별 단가는 이때 정하고 이후 바꾸지 않는다.
+    /// 캠페인과 토큰 볼트를 만든다. 품목별 단가는 이때 정하고, 이후에는 접수 중지 상태에서만 바꿀 수 있다.
     pub fn initialize_campaign(
         ctx: Context<InitializeCampaign>,
         campaign_id: u64,
@@ -64,6 +64,11 @@ pub mod return_vault {
     /// 신규 접수를 중지한다. 이미 수거한 건의 정산은 계속된다.
     pub fn pause_intake(ctx: Context<AdminCampaign>) -> Result<()> {
         instructions::admin::handle_pause_intake(ctx)
+    }
+
+    /// 품목별 단가를 바꾼다. 접수를 중지한 상태에서만 가능하다.
+    pub fn update_rates(ctx: Context<AdminCampaign>, rates: [u64; MAX_ITEM_TYPES]) -> Result<()> {
+        instructions::admin::handle_update_rates(ctx, rates)
     }
 
     /// 접수를 다시 연다.

@@ -36,6 +36,13 @@ pub struct CampaignStatusChanged {
     pub timestamp: i64,
 }
 
+#[event]
+pub struct RatesUpdated {
+    pub campaign: Pubkey,
+    pub rates: [u64; MAX_ITEM_TYPES],
+    pub timestamp: i64,
+}
+
 /// 정산 1회(한 트랜잭션)의 결과. 기기 화면과 방문객 앱이 이 이벤트로 지급 완료를 표시한다.
 #[event]
 pub struct ReturnsSettled {

@@ -13,7 +13,7 @@ import { type Quote, quoteReturns, returnIdHex } from "../../sdk/return-vault";
 /** 처리 중이 이보다 길어지면 지연 안내로 바꾼다. */
 export const DELAY_AFTER_MS = 12_000;
 /** 지급 완료·보상 없음 화면을 보여주는 시간. */
-export const DONE_AFTER_MS = 10_000;
+export const DONE_AFTER_MS = 5_000;
 /** 인식 중 화면이 이보다 길어지면(인식 결과가 안 오면) 대기로 돌아간다. */
 export const SCAN_TIMEOUT_MS = 20_000;
 
@@ -37,7 +37,8 @@ export type Screen =
   | { kind: "processing"; itemTypes: number[]; pending: string[]; since: number; delayed: boolean; signature: string | null }
   /** 인식됐는데 지갑이 없음. 수령 QR을 띄우고 연결을 기다린다. */
   | { kind: "claim"; itemTypes: number[]; pending: string[] }
-  | { kind: "paid"; itemTypes: number[]; signature: string | null; at: number }
+  /** wallet은 지급받은 지갑. 다음 방문객 세션이 열려도 이 화면에서는 그대로 보여 준다. */
+  | { kind: "paid"; itemTypes: number[]; wallet: string | null; signature: string | null; at: number }
   | { kind: "noReward"; count: number; reason: NoRewardReason; at: number };
 
 export interface DisplayState {
@@ -155,7 +156,7 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
       if (pending.length === screen.pending.length) return campaign === state.campaign ? state : { ...state, campaign };
       const signature = event.signature ?? (screen.kind === "processing" ? screen.signature : null);
       if (pending.length === 0) {
-        return { ...state, campaign, screen: { kind: "paid", itemTypes: screen.itemTypes, signature, at: event.now } };
+        return { ...state, campaign, screen: { kind: "paid", itemTypes: screen.itemTypes, wallet: state.wallet, signature, at: event.now } };
       }
       if (screen.kind === "claim") return { ...state, campaign, screen: { ...screen, pending } };
       return { ...state, campaign, screen: { ...screen, pending, signature } };

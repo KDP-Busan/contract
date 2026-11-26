@@ -135,7 +135,7 @@ export type ReturnVault = {
     {
       "name": "initializeCampaign",
       "docs": [
-        "캠페인과 토큰 볼트를 만든다. 품목별 단가는 이때 정하고 이후 바꾸지 않는다."
+        "캠페인과 토큰 볼트를 만든다. 품목별 단가는 이때 정하고, 이후에는 접수 중지 상태에서만 바꿀 수 있다."
       ],
       "discriminator": [
         169,
@@ -581,6 +581,46 @@ export type ReturnVault = {
       ]
     },
     {
+      "name": "updateRates",
+      "docs": [
+        "품목별 단가를 바꾼다. 접수를 중지한 상태에서만 가능하다."
+      ],
+      "discriminator": [
+        45,
+        225,
+        52,
+        38,
+        45,
+        87,
+        195,
+        96
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "campaign"
+          ]
+        },
+        {
+          "name": "campaign",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "rates",
+          "type": {
+            "array": [
+              "u64",
+              8
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "withdrawRemainder",
       "docs": [
         "종료된 캠페인의 남은 예산을 회수한다."
@@ -727,6 +767,19 @@ export type ReturnVault = {
         178,
         2,
         158
+      ]
+    },
+    {
+      "name": "ratesUpdated",
+      "discriminator": [
+        226,
+        199,
+        10,
+        214,
+        35,
+        195,
+        215,
+        40
       ]
     },
     {
@@ -897,7 +950,7 @@ export type ReturnVault = {
           {
             "name": "rates",
             "docs": [
-              "품목별 1개당 보상액(토큰 최소 단위). 0이면 지원하지 않는 품목. 생성 후 변경 불가."
+              "품목별 1개당 보상액(토큰 최소 단위). 0이면 지원하지 않는 품목. 접수 중지 상태에서만 update_rates로 변경."
             ],
             "type": {
               "array": [
@@ -1141,6 +1194,31 @@ export type ReturnVault = {
           {
             "name": "payoutLimit",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ratesUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "campaign",
+            "type": "pubkey"
+          },
+          {
+            "name": "rates",
+            "type": {
+              "array": [
+                "u64",
+                8
+              ]
+            }
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
           }
         ]
       }

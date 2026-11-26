@@ -49,7 +49,7 @@ describe("display machine (기기 화면 상태)", () => {
     assert.equal(quoteOf(s, [0, 0, 1])!.total, 350n);
 
     s = reduce(s, settled(ids));
-    assert.deepInclude(s.screen, { kind: "paid", signature: "sig" });
+    assert.deepInclude(s.screen, { kind: "paid", signature: "sig", wallet: "WALLET" });
     assert.equal(s.campaign!.vaultBalance, 1650n);
   });
 
@@ -126,7 +126,7 @@ describe("display machine (기기 화면 상태)", () => {
   it("지급 완료 화면은 일정 시간 뒤 대기로 돌아가고, 새 세션이면 지갑 연결이 풀린다", () => {
     let s = run([{ type: "linked", wallet: "WALLET", now: T0 }, recognized, settled(ids)], ready);
     s = reduce(s, session("b"));
-    assert.equal(s.screen.kind, "paid", "지급 완료 화면은 끝까지 보여준다");
+    assert.deepInclude(s.screen, { kind: "paid", wallet: "WALLET" }, "지급 완료 화면은 받은 지갑과 함께 끝까지 보여준다");
     assert.isNull(s.wallet);
     s = reduce(s, { type: "tick", now: T0 + 2000 + DONE_AFTER_MS });
     assert.equal(s.screen.kind, "idle");

@@ -180,3 +180,7 @@ h1 { font-size: calc(var(--u) * 6.4); line-height: 1.16; font-weight: 800; lette
 @keyframes bob { 0%, 100% { translate: 0 calc(var(--u) * -0.7); } 50% { translate: 0 calc(var(--u) * 0.7); } }
 @container (max-aspect-ratio: 1/1) { .art svg { width: min(70%, calc(var(--u) * 36)); } }
 @media (prefers-reduced-motion: reduce) { .art .float { animation: none; } }
+
+/* 같은 화면을 부분 갱신할 때는 등장 애니메이션을 다시 돌리지 않는다 */
+#screen.still .tone-paid main { animation: none; }
+#screen.still .check path { animation: none; stroke-dashoffset: 0; }

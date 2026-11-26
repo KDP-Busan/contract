@@ -16,6 +16,7 @@
     "public:devnet": "bash scripts/public-devnet.sh",
     "devnet:deploy": "bash scripts/devnet-deploy.sh",
     "devnet:setup": "tsx scripts/devnet-setup.ts",
+    "devnet:rates": "tsx scripts/devnet-rates.ts",
     "idl": "mkdir -p sdk/idl && cp target/idl/return_vault.json target/types/return_vault.ts sdk/idl/",
     "lint:fix": "prettier */*.js \"*/**/*{.js,.ts}\" -w",
     "lint": "prettier */*.js \"*/**/*{.js,.ts}\" --check"

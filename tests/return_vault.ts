@@ -452,12 +452,38 @@ describe("return_vault", () => {
       await expectError(closeReceipt(firstCup.returnId), "InvalidStatus");
     });
 
+    const updateRates = (values: bigint[], signer = adminProgram, by = authority.publicKey) =>
+      signer.methods
+        .updateRates([...values, 0n, 0n, 0n, 0n, 0n, 0n].map((r) => new BN(r.toString())))
+        .accountsStrict({ authority: by, campaign })
+        .rpc();
+
+    it("접수 중에는 단가를 바꿀 수 없다", async () => {
+      await expectError(updateRates([120n, 150n]), "InvalidStatus");
+    });
+
     it("접수를 중지해도 이미 수거한 건은 정산된다", async () => {
       await admin("pauseIntake");
       assert.equal((await fetchCampaignView(program, campaign)).status, "intakePaused");
       const before = await balanceOf(visitorAta);
       await settle([item(ItemType.Cup)]);
       assert.equal((await balanceOf(visitorAta)) - before, CUP_RATE);
+    });
+
+    it("접수 중지 상태에서 주최사가 단가를 바꾸면 새 단가로 지급된다", async () => {
+      await expectError(updateRates([120n, 150n], program, settler.publicKey), "Unauthorized");
+      await expectError(updateRates([0n, 0n]), "NoRates");
+
+      await updateRates([120n, 0n]); // 컵 120, 그릇은 지원 중단
+      const view = await fetchCampaignView(program, campaign);
+      assert.deepEqual(view.rates.slice(0, 2), [120n, 0n]);
+
+      const before = await balanceOf(visitorAta);
+      await settle([item(ItemType.Cup)]);
+      assert.equal((await balanceOf(visitorAta)) - before, 120n);
+      await expectError(settle([item(ItemType.Bowl)]), "지원하지 않는 품목");
+
+      await updateRates([CUP_RATE, BOWL_RATE]); // 원래대로
     });
 
     it("정산 유예 시간이 지나기 전에는 종료할 수 없다", async () => {

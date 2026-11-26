@@ -163,8 +163,9 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
     </aside>`;
   };
 
+  const shownWallet = screen.kind === "paid" ? screen.wallet : state.wallet;
   const walletChip = (label: string) =>
-    state.wallet ? `<span class="chip"><i>${label}</i>${esc(shortAddress(state.wallet))}</span>` : "";
+    shownWallet ? `<span class="chip"><i>${label}</i>${esc(shortAddress(shownWallet))}</span>` : "";
 
   const block = rewardBlock(state);
   let tone = "paper";

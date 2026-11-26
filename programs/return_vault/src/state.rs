@@ -38,7 +38,7 @@ pub struct Campaign {
     /// 보상 예산을 보관하는 토큰 계정. 소유자는 이 Campaign PDA다.
     pub vault: Pubkey,
     pub campaign_id: u64,
-    /// 품목별 1개당 보상액(토큰 최소 단위). 0이면 지원하지 않는 품목. 생성 후 변경 불가.
+    /// 품목별 1개당 보상액(토큰 최소 단위). 0이면 지원하지 않는 품목. 접수 중지 상태에서만 update_rates로 변경.
     pub rates: [u64; MAX_ITEM_TYPES],
     pub status: CampaignStatus,
     /// 접수 중지 후 최종 종료까지 보장하는 정산 유예 시간(초).

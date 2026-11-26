@@ -263,6 +263,25 @@ pub fn handle_pause_intake(ctx: Context<AdminCampaign>) -> Result<()> {
     Ok(())
 }
 
+/// 품목별 단가 변경. 신규 접수를 중지한 상태에서만 할 수 있다.
+/// 접수 중에 바꾸면 화면에 안내한 금액과 지급액이 달라질 수 있기 때문이다.
+/// 순서: pause_intake → 대기 중인 건 정산 → update_rates → resume_intake.
+pub fn handle_update_rates(ctx: Context<AdminCampaign>, rates: [u64; MAX_ITEM_TYPES]) -> Result<()> {
+    let campaign = &mut ctx.accounts.campaign;
+    require!(
+        campaign.status == CampaignStatus::IntakePaused,
+        VaultError::InvalidStatus
+    );
+    require!(rates.iter().any(|r| *r > 0), VaultError::NoRates);
+    campaign.rates = rates;
+    emit!(RatesUpdated {
+        campaign: campaign.key(),
+        rates,
+        timestamp: Clock::get()?.unix_timestamp,
+    });
+    Ok(())
+}
+
 pub fn handle_resume_intake(ctx: Context<AdminCampaign>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let campaign = &mut ctx.accounts.campaign;
