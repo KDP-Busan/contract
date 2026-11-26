@@ -32,3 +32,5 @@ p { margin: 0; }
 .button:active { transform: scale(0.985); }
 .spinner { width: 18px; height: 18px; flex: none; border-radius: 50%; border: 3px solid currentColor; border-right-color: transparent; animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* 한 줄 제목: 좁은 휴대폰에서도 줄이 바뀌지 않는 크기 */
+h1.one { font-size: clamp(24px, 7.6vw, 40px); white-space: nowrap; }
