@@ -33,11 +33,49 @@ const CHECK =
   '<svg class="check" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29"/><path d="M19 33.5l9 9 17-19"/></svg>';
 
 /** 대기 화면 그림: 컵과 그릇이 투입구로 들어간다. */
-const CONTAINERS = `<svg viewBox="0 0 320 300" aria-hidden="true">
-  <g class="bowl"><path d="M28 150h150a75 75 0 0 1-150 0z"/><path d="M78 232h50"/></g>
-  <g class="cup"><path d="M196 46h96l-13 150h-70z"/><path d="M200 92h88"/></g>
-  <path class="arrow" d="M160 236v26m-11-11 11 11 11-11"/>
-  <rect class="slot" x="52" y="276" width="216" height="14" rx="7"/>
+const CONTAINERS = `<svg viewBox="0 0 440 400" aria-hidden="true">
+  <defs>
+    <linearGradient id="kiosk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#118a65"/><stop offset="1" stop-color="#0a6b4e"/></linearGradient>
+    <linearGradient id="cupBody" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e7e1d2"/></linearGradient>
+    <linearGradient id="bowlBody" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d9efe3"/><stop offset="1" stop-color="#a9d3be"/></linearGradient>
+    <linearGradient id="coin" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#e79a1f"/></linearGradient>
+  </defs>
+  <!-- 배경 -->
+  <path d="M60 210c0-96 78-170 172-170s168 60 168 160-70 172-172 172S60 306 60 210z" fill="#e4ecdc"/>
+  <circle cx="92" cy="92" r="7" fill="#c9dcc8"/><circle cx="388" cy="318" r="10" fill="#c9dcc8"/>
+  <ellipse cx="220" cy="372" rx="132" ry="12" fill="#14201b" opacity=".12"/>
+  <!-- 반납기 -->
+  <rect x="112" y="186" width="216" height="180" rx="24" fill="url(#kiosk)"/>
+  <path d="M112 330h216v12a24 24 0 0 1-24 24H136a24 24 0 0 1-24-24z" fill="#075a41"/>
+  <rect x="146" y="204" width="148" height="30" rx="15" fill="#053b2b"/>
+  <rect x="154" y="210" width="132" height="10" rx="5" fill="#021f16"/>
+  <rect x="146" y="252" width="148" height="62" rx="12" fill="#f3f0e8"/>
+  <circle cx="176" cy="283" r="15" fill="#0a6b4e"/><path d="M169 283l5 5 9-10" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="202" y="272" width="76" height="8" rx="4" fill="#14201b"/><rect x="202" y="288" width="48" height="7" rx="3.5" fill="#b9c2b8"/>
+  <circle cx="300" cy="346" r="5" fill="#7fd0ad"/>
+  <!-- 컵 -->
+  <g class="float a" transform="rotate(-9 236 120)">
+    <path d="M204 76h64l-9 112a8 8 0 0 1-8 7h-30a8 8 0 0 1-8-7z" fill="url(#cupBody)"/>
+    <path d="M208 122h56l-4 44h-48z" fill="#0a6b4e"/>
+    <path d="M229 137c4-7 12-7 14 0 1 6-5 11-7 13-3-2-9-7-7-13z" fill="#bfe5d2"/>
+    <rect x="197" y="62" width="78" height="16" rx="8" fill="#14201b"/>
+    <rect x="222" y="52" width="28" height="12" rx="6" fill="#14201b"/>
+    <path d="M214 84l5 100" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+  </g>
+  <!-- 그릇 -->
+  <g class="float b" transform="translate(-26 34) rotate(-6 118 160)">
+    <path d="M64 142h108c0 32-24 54-54 54s-54-22-54-54z" fill="url(#bowlBody)"/>
+    <rect x="58" y="132" width="120" height="14" rx="7" fill="#0a6b4e"/>
+    <rect x="100" y="194" width="36" height="8" rx="4" fill="#8fc3aa"/>
+    <path d="M78 156c4 14 14 24 26 29" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".8"/>
+  </g>
+  <!-- 움직임 선 -->
+  <g stroke="#14201b" stroke-width="4" stroke-linecap="round" opacity=".35"><path d="M196 22v16"/><path d="M236 12v20"/><path d="M276 26v14"/><path d="M70 118v14"/><path d="M112 110v14"/></g>
+  <!-- 보상 -->
+  <g class="float c"><circle cx="360" cy="150" r="27" fill="url(#coin)"/><circle cx="360" cy="150" r="19" fill="none" stroke="#fff3d6" stroke-width="3"/><path d="M360 140v20m-10-10h20" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/></g>
+  <g class="float d"><circle cx="394" cy="214" r="15" fill="url(#coin)"/><circle cx="394" cy="214" r="9.5" fill="none" stroke="#fff3d6" stroke-width="2.5"/></g>
+  <path d="M330 86l4 10 10 4-10 4-4 10-4-10-10-4 10-4z" fill="#e79a1f"/>
+  <path d="M52 250l3 7 7 3-7 3-3 7-3-7-7-3 7-3z" fill="#0a6b4e"/>
 </svg>`;
 
 const REASONS: Record<NoRewardReason, { title: string; detail: string }> = {
