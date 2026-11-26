@@ -12,8 +12,15 @@ npx vite build display >/dev/null
 LOG="$(mktemp)"
 PIDS=()
 trap 'kill "${PIDS[@]}" 2>/dev/null || true; wait 2>/dev/null || true; rm -f "$LOG"' EXIT
-ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
-  -R "80:localhost:$PORT" nokey@localhost.run > "$LOG" 2>&1 &
+# 터널이 끊기면 다시 연다. 무료 터널은 주소가 주기적으로 바뀌고, 서버가 이 로그에서 최신 주소를 읽어 QR을 갱신한다.
+(
+  trap 'kill $(jobs -p) 2>/dev/null' EXIT
+  while true; do
+    ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
+      -R "80:localhost:$PORT" nokey@localhost.run >> "$LOG" 2>&1 || true
+    sleep 2
+  done
+) &
 PIDS+=($!)
 PUBLIC_URL=""
 for _ in $(seq 1 40); do
@@ -23,4 +30,4 @@ for _ in $(seq 1 40); do
 done
 if [ -z "$PUBLIC_URL" ]; then echo "터널 주소를 받지 못했습니다:"; cat "$LOG"; exit 1; fi
 echo "공개 주소 $PUBLIC_URL"
-KIOSK_CHAIN=devnet PUBLIC_URL="$PUBLIC_URL" KIOSK_PORT="$PORT" npx tsx scripts/kiosk-sim.ts
+KIOSK_CHAIN=devnet PUBLIC_URL="$PUBLIC_URL" TUNNEL_LOG="$LOG" KIOSK_PORT="$PORT" npx tsx scripts/kiosk-sim.ts

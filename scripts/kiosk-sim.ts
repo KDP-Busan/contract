@@ -46,8 +46,21 @@ const PORT = Number(process.env.KIOSK_PORT ?? 8787);
 const ON_DEVNET = process.env.KIOSK_CHAIN === "devnet";
 /** 이 서버가 밖에서 보이는 주소 (터널·배포 주소). 주면 QR이 이 주소의 연결 페이지를 가리킨다. */
 const PUBLIC_URL = process.env.PUBLIC_URL?.replace(/\/$/, "");
+/**
+ * 터널 프로그램의 출력 파일. 무료 터널은 주소가 주기적으로 바뀌므로, 이 파일에서 가장 최근 주소를 읽어 QR에 넣는다.
+ * 주소가 바뀌면 화면의 QR도 새 주소로 다시 그린다.
+ */
+const TUNNEL_LOG = process.env.TUNNEL_LOG;
+const TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9.-]+\.lhr\.life/g;
+function publicUrl(): string | undefined {
+  if (TUNNEL_LOG && existsSync(TUNNEL_LOG)) {
+    const found = readFileSync(TUNNEL_LOG, "utf8").match(TUNNEL_URL_PATTERN);
+    if (found) return found[found.length - 1];
+  }
+  return PUBLIC_URL;
+}
 /** QR에 담기는 지갑 연결 페이지 주소. 휴대폰에서 열리려면 휴대폰이 접속할 수 있는 주소여야 한다. */
-const LINK_PAGE_URL = process.env.LINK_PAGE_URL ?? (PUBLIC_URL ? `${PUBLIC_URL}/link.html` : "http://localhost:5173/link.html");
+const linkPageBase = () => process.env.LINK_PAGE_URL ?? (publicUrl() ? `${publicUrl()}/link.html` : "http://localhost:5173/link.html");
 /**
  * 조작용 주소(/events, /recognize, /reset, /sim/*)를 지키는 토큰. 밖에 공개할 때는 반드시 켠다.
  * 공개되는 것은 연결 페이지와 GET /config, POST /link 뿐이다.
@@ -128,7 +141,7 @@ async function main() {
   };
   /** 휴대폰에서 열리는 연결 페이지 주소 (세션 정보 포함). */
   const linkPageUrl = () =>
-    encodeLinkQr(session, KIOSK_PUBLIC_URL ? `${LINK_PAGE_URL}?kiosk=${encodeURIComponent(KIOSK_PUBLIC_URL)}` : LINK_PAGE_URL);
+    encodeLinkQr(session, KIOSK_PUBLIC_URL ? `${linkPageBase()}?kiosk=${encodeURIComponent(KIOSK_PUBLIC_URL)}` : linkPageBase());
   const sessionEvent = () => ({
     type: "session",
     sessionId: session.sessionId,
@@ -143,6 +156,16 @@ async function main() {
     emit(sessionEvent());
     log(`새 세션 ${session.sessionId.slice(0, 8)} (QR 표시)`);
   }
+
+  // 공개 주소가 바뀌면 QR을 새 주소로 다시 내보낸다 (같은 세션, 주소만 교체).
+  let lastLinkBase = linkPageBase();
+  setInterval(() => {
+    const base = linkPageBase();
+    if (base === lastLinkBase) return;
+    lastLinkBase = base;
+    log(`공개 주소 변경 → QR 갱신: ${base}`);
+    emit(sessionEvent());
+  }, 3000);
 
   // 아무도 없이 만료되면 새 QR로 바꾼다. 수령을 기다리던 건은 미수령으로 남긴다.
   setInterval(() => {
@@ -332,7 +355,7 @@ async function main() {
   }).listen(PORT, "0.0.0.0", () => {
     openSession();
     log(`시뮬레이터 http://localhost:${PORT}  ${ON_DEVNET ? "Devnet" : "로컬 체인"}  캠페인 ${short(campaign)}  기기 ${short(deviceKey)}`);
-    log(`연결 페이지 ${LINK_PAGE_URL}`);
+    log(`연결 페이지 ${linkPageBase()}`);
     if (existsSync(STATIC_DIR)) log(`반납기 화면 http://localhost:${PORT}/?panel${TOKEN ? `&token=${TOKEN}` : ""}`);
   });
 }
