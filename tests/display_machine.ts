@@ -11,6 +11,7 @@ import {
   quoteOf,
   reduce,
   rewardBlock,
+  showsFault,
 } from "../display/src/machine";
 import { returnIdHex } from "../sdk/return-vault";
 
@@ -105,6 +106,38 @@ describe("display machine (기기 화면 상태)", () => {
     assert.equal(s.screen.kind, "scanning");
     s = reduce(s, { type: "tick", now: T0 + 20_000 });
     assert.equal(s.screen.kind, "idle");
+  });
+
+  it("기기 고장 중에는 사용 중지 화면을 띄우고, 풀리면 돌아온다", () => {
+    let s = reduce(ready, { type: "fault", code: "binMissing" });
+    assert.isTrue(showsFault(s));
+    s = reduce(s, { type: "faultCleared" });
+    assert.isFalse(showsFault(s));
+    assert.equal(s.screen.kind, "idle");
+  });
+
+  it("고장이 나도 이미 수거한 건의 QR·정산·지급 화면은 끝까지 보여 준다", () => {
+    let s = reduce(ready, recognized); // 수거 완료 → 개수와 QR
+    s = reduce(s, { type: "fault", code: "jam" });
+    assert.isFalse(showsFault(s), "QR 화면 유지");
+    s = reduce(s, { type: "linked", wallet: "WALLET", now: T0 });
+    assert.isFalse(showsFault(s), "처리 중 화면 유지");
+    s = reduce(s, settled(ids));
+    assert.equal(s.screen.kind, "paid");
+    assert.isFalse(showsFault(s));
+    s = reduce(s, { type: "tick", now: T0 + 2000 + DONE_AFTER_MS });
+    assert.isTrue(showsFault(s), "지급 완료가 끝나면 사용 중지 화면");
+  });
+
+  it("수거를 확인하지 못하면 다시 넣으라는 안내를 잠깐 띄운다", () => {
+    let s = reduce(ready, { type: "scanning", now: T0 });
+    s = reduce(s, { type: "notice", code: "notDropped", now: T0 + 3000 });
+    assert.deepInclude(s.screen, { kind: "notice", code: "notDropped" });
+    s = reduce(s, { type: "tick", now: T0 + 3000 + DONE_AFTER_MS });
+    assert.equal(s.screen.kind, "idle");
+    // 이미 수거된 건이 있으면 안내 때문에 QR 화면이 사라지지 않는다
+    const claim = reduce(ready, recognized);
+    assert.equal(reduce(claim, { type: "notice", code: "notDropped", now: T0 }).screen.kind, "claim");
   });
 
   it("수령 QR이 만료되면 보상 없이 끝난다", () => {

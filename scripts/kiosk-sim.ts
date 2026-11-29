@@ -10,6 +10,9 @@
  *   POST /scanning    용기가 들어와 카메라가 인식을 시작함 (화면에 "인식 중")
  *   POST /recognize   카메라 인식·낙하 확인 결과 { itemTypes: number[], scanMs?, delayMs? }
  *   POST /reset       현재 방문객 세션을 끝내고 새 QR
+ *   POST /device/poll   제어 보드: 센서 상태 보고 → 열 칸 받기 (scripts/lib/bays.ts 의 DeviceReport / DeviceReply)
+ *   POST /device/frame  카메라 보드: JPEG 한 장 (칸에 용기가 있는지 서버가 판단)
+ *   GET  /device/status 기기 연결·칸 상태 점검용
  *   POST /sim/scan    가상의 방문객이 QR을 찍고 지갑으로 서명 (앱 대신)
  *   POST /sim/intake  { open: boolean } 캠페인 접수 중지/재개
  *
@@ -17,7 +20,7 @@
  */
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, type PublicKey } from "@solana/web3.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -38,7 +41,9 @@ import {
   type WalletApp,
   walletBrowseUrl,
 } from "../sdk/wallet-link";
+import { BAY_LABELS, BayController, type DeviceReport } from "./lib/bays";
 import { loadDevnetCampaign } from "./lib/devnet";
+import { PresenceDetector, parseRois } from "./lib/presence";
 import { setupLocalCampaign } from "./lib/local-campaign";
 
 const PORT = Number(process.env.KIOSK_PORT ?? 8787);
@@ -66,7 +71,14 @@ const linkPageBase = () => process.env.LINK_PAGE_URL ?? (publicUrl() ? `${public
  * 공개되는 것은 연결 페이지와 GET /config, POST /link 뿐이다.
  */
 const TOKEN = process.env.KIOSK_TOKEN ?? (PUBLIC_URL ? randomBytes(12).toString("hex") : "");
-const PROTECTED = new Set(["GET /events", "POST /scanning", "POST /recognize", "POST /reset", "POST /sim/scan", "POST /sim/intake"]);
+/**
+ * 제어 보드와 카메라 보드가 /device/* 를 부를 때 쓰는 토큰. 펌웨어의 config.h 에 같은 값을 넣는다.
+ * 조작용 토큰과 따로 둬서, 보드에서 값이 새도 화면·조작 주소는 못 쓰게 한다.
+ */
+const DEVICE_TOKEN = process.env.DEVICE_TOKEN ?? (process.env.PUBLIC_URL ? randomBytes(12).toString("hex") : "");
+/** 카메라 사진 한 장의 최대 크기. */
+const MAX_FRAME_BYTES = 400_000;
+const PROTECTED = new Set(["GET /device/status", "GET /events", "POST /scanning", "POST /recognize", "POST /reset", "POST /sim/scan", "POST /sim/intake"]);
 /** npm run display:build 결과물. 있으면 이 서버가 화면과 연결 페이지를 직접 내준다. */
 const STATIC_DIR = join(__dirname, "..", "display", "dist");
 const MIME: Record<string, string> = {
@@ -188,7 +200,7 @@ async function main() {
   }
 
   // ------------------------------------------------------------------ 인식 → 정산
-  async function recognize(itemTypes: number[], delayMs: number) {
+  async function recognize(itemTypes: number[], delayMs: number, evidenceHash?: Uint8Array) {
     if (!Array.isArray(itemTypes) || itemTypes.length === 0 || itemTypes.length > MAX_ITEMS) {
       throw new HttpError(400, `itemTypes는 1~${MAX_ITEMS}개`);
     }
@@ -218,7 +230,7 @@ async function main() {
       return;
     }
 
-    const items = itemTypes.map((itemType) => ({ returnId: randomUUID(), itemType }));
+    const items = itemTypes.map((itemType) => ({ returnId: randomUUID(), itemType, evidenceHash }));
     pending.push(...items);
     emit({ type: "recognized", itemTypes, returnIds: items.map((i) => i.returnId) });
     log(`인식 ${itemTypes.map((t) => rv.ITEM_LABELS[t]).join(", ")} → 합계 ${quote.total}`);
@@ -260,6 +272,75 @@ async function main() {
       settling = false;
     }
   }
+
+  // ------------------------------------------------------------------ 실물 기기 (제어 보드 + 카메라 보드)
+  // 보드가 한 번이라도 붙기 전에는 아무 일도 하지 않는다. 그래서 보드 없이도 조작판으로 시연할 수 있다.
+  let hardwareSeen = false;
+  let serviceBlock: string | null = null;
+  const presence = new PresenceDetector({
+    rois: parseRois(process.env.BAY_ROIS),
+    threshold: process.env.PRESENCE_THRESHOLD ? Number(process.env.PRESENCE_THRESHOLD) : undefined,
+  });
+  let lastDiffs: number[] = [];
+  const bays = new BayController({
+    onScanning: (bay) => {
+      emit({ type: "scanning" });
+      log(`${BAY_LABELS[bay]}: 용기 감지 → 바닥판 열기`);
+    },
+    onCollected: (bay, evidence) => {
+      presence.rebaseline(bay);
+      log(`${BAY_LABELS[bay]}: 낙하 확인 → 수거 완료`);
+      // 칸 번호가 곧 품목 번호다. 수거가 확인된 건만 보상 대상이 된다.
+      recognize([bay], 0, evidence ?? undefined).catch((e) => log(`인식 처리 실패: ${(e as Error).message}`));
+    },
+    onMissed: (bay, result) => {
+      log(`${BAY_LABELS[bay]}: 수거 확인 실패 (${result})`);
+      emit({ type: "notice", code: result === "timeout" || result === "noResponse" ? "notDropped" : result });
+    },
+    onService: (block) => {
+      serviceBlock = block;
+      if (!hardwareSeen) return;
+      emit(block ? { type: "fault", code: block } : { type: "faultCleared" });
+      log(block ? `사용 중지: ${block}` : "정상 운영");
+    },
+  });
+  setInterval(() => hardwareSeen && bays.tick(Date.now()), 500);
+
+  function devicePoll(report: DeviceReport) {
+    if (!report || typeof report.lidClosed !== "boolean" || !Array.isArray(report.bays)) {
+      throw new HttpError(400, "보고 형식이 맞지 않습니다");
+    }
+    if (!hardwareSeen) {
+      hardwareSeen = true;
+      log("제어 보드 연결됨");
+    }
+    return bays.onPoll(report, Date.now());
+  }
+
+  function deviceFrame(jpegBytes: Buffer) {
+    hardwareSeen = true;
+    const readings = presence.feed(jpegBytes);
+    lastDiffs = readings.map((r) => Math.round(r.diff * 10) / 10);
+    // 감지 순간 사진의 해시를 증빙으로 온체인 지급 기록에 남긴다
+    const evidence = readings.some((r) => r.present) ? new Uint8Array(createHash("sha256").update(jpegBytes).digest()) : null;
+    bays.onFrame(readings.map((r) => r.present), evidence, Date.now());
+    return { present: readings.map((r) => r.present), diff: lastDiffs };
+  }
+
+  const readBuffer = (request: IncomingMessage, limit: number) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const parts: Buffer[] = [];
+      let size = 0;
+      request.on("data", (part: Buffer) => {
+        size += part.length;
+        if (size > limit) {
+          reject(new HttpError(413, "사진이 너무 큽니다"));
+          request.destroy();
+        } else parts.push(part);
+      });
+      request.on("end", () => resolve(Buffer.concat(parts)));
+      request.on("error", reject);
+    });
 
   // ------------------------------------------------------------------ HTTP
   const readJson = (request: IncomingMessage) =>
@@ -307,7 +388,7 @@ async function main() {
 
   createServer(async (request, response) => {
     response.setHeader("access-control-allow-origin", "*");
-    response.setHeader("access-control-allow-headers", "content-type, x-kiosk-token");
+    response.setHeader("access-control-allow-headers", "content-type, x-kiosk-token, x-device-token");
     const url = new URL(request.url ?? "/", "http://kiosk");
     const key = `${request.method} ${url.pathname}`;
     const authorized = !TOKEN || url.searchParams.get("token") === TOKEN || request.headers["x-kiosk-token"] === TOKEN;
@@ -327,6 +408,20 @@ async function main() {
       });
     } else if (PROTECTED.has(key) && !authorized) {
       json(401, { error: "토큰이 필요합니다" });
+    } else if (key === "POST /device/poll" || key === "POST /device/frame") {
+      // 보드 전용 주소. 응답 본문이 곧 보드가 읽는 답이다.
+      if (DEVICE_TOKEN && request.headers["x-device-token"] !== DEVICE_TOKEN) {
+        json(401, { error: "기기 토큰이 필요합니다" });
+        return;
+      }
+      try {
+        if (key === "POST /device/poll") json(200, devicePoll(await readJson(request)));
+        else json(200, deviceFrame(await readBuffer(request, MAX_FRAME_BYTES)));
+      } catch (e) {
+        json(e instanceof HttpError ? e.status : 400, { error: (e as Error).message });
+      }
+    } else if (key === "GET /device/status") {
+      json(200, { hardwareSeen, lastDiffs, rois: presence.rois, ...bays.snapshot(Date.now()) });
     } else if (key === "GET /events") {
       response.writeHead(200, {
         "content-type": "text/event-stream",
@@ -338,6 +433,7 @@ async function main() {
       // 화면이 새로 붙으면 지금 상태부터 알려 준다
       response.write(`data: ${JSON.stringify(sessionEvent())}\n\n`);
       if (wallet) response.write(`data: ${JSON.stringify({ type: "linked", wallet: wallet.toBase58() })}\n\n`);
+      if (hardwareSeen && serviceBlock) response.write(`data: ${JSON.stringify({ type: "fault", code: serviceBlock })}\n\n`);
     } else if (routes[key]) {
       try {
         await routes[key](await readJson(request));
@@ -356,6 +452,7 @@ async function main() {
     openSession();
     log(`시뮬레이터 http://localhost:${PORT}  ${ON_DEVNET ? "Devnet" : "로컬 체인"}  캠페인 ${short(campaign)}  기기 ${short(deviceKey)}`);
     log(`연결 페이지 ${linkPageBase()}`);
+    if (DEVICE_TOKEN) log(`기기 토큰 (펌웨어 config.h 의 DEVICE_TOKEN): ${DEVICE_TOKEN}`);
     if (existsSync(STATIC_DIR)) log(`반납기 화면 http://localhost:${PORT}/?panel${TOKEN ? `&token=${TOKEN}` : ""}`);
   });
 }

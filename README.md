@@ -7,6 +7,7 @@
 - 프로그램: [programs/return_vault/src](programs/return_vault/src)
 - 클라이언트: [sdk/return-vault.ts](sdk/return-vault.ts) (정산·조회), [sdk/wallet-link.ts](sdk/wallet-link.ts) (수령 지갑 연결)
 - 기기 화면: [display/](display) — 인식 이후 화면. 아래 "기기 화면 앱" 참고
+- 실물 기기: [firmware/](firmware) — 제어 보드·카메라 보드 펌웨어와 배선표. 아래 "실물 기기" 참고
 - 테스트: [tests/](tests)
 
 ## 흐름
@@ -185,7 +186,7 @@ const recipient = link.verifyLinkRequest(session, request);
 
 화면이 받는 정보는 두 갈래다.
 
-- **승인 서버에서** (SSE `GET /events`): `session`, `scanning`, `linked`, `recognized`, `noReward`, `reset`. 형식은 [display/src/machine.ts](display/src/machine.ts)의 `DisplayEvent`.
+- **승인 서버에서** (SSE `GET /events`): `session`, `scanning`, `linked`, `recognized`, `noReward`, `notice`, `fault`, `faultCleared`, `reset`. 형식은 [display/src/machine.ts](display/src/machine.ts)의 `DisplayEvent`.
 - **체인에서 직접** ([display/src/chain.ts](display/src/chain.ts)): 단가·볼트 잔액, 그리고 지급 확정. `ReturnsSettled` 이벤트를 받고, 놓쳤을 때를 대비해 3초마다 Receipt 계정도 확인한다.
 
 "지급 완료"는 체인에서 확인했을 때만 뜬다. 서버가 "보냈다"고 알려 주는 이벤트는 아예 없다.
@@ -199,6 +200,33 @@ npm run display:local   # 로컬 검증기 + 시뮬레이터(:8787) + 화면(:51
 화면은 창 크기와 상관없이 가로로 긴 16:9 직사각형으로 그려지고 남는 곳은 검게 둔다. 패널 비율이 다르면 `?ratio=21:9`처럼 바꾸거나(환경 변수 `VITE_SCREEN_RATIO`), `?ratio=fill`로 창을 꽉 채운다.
 `http://localhost:5173/?mock`은 서버·체인 없이 화면만 돌린다. 실제 서버에 붙일 때는 `?kiosk=http://서버주소` 또는 환경 변수 `VITE_KIOSK_URL`을 쓴다.
 [scripts/kiosk-sim.ts](scripts/kiosk-sim.ts)는 실제 서버가 생기기 전까지 기기·승인 서버 역할을 대신하는 시뮬레이터로, 정산은 실제 트랜잭션으로 보낸다.
+
+## 실물 기기
+
+반납기는 두 칸(0번 = 컵, 1번 = 그릇)이고, 칸마다 바닥판 서보와 낙하 센서가 있다. 화면은 거치대에 가로로 눕힌 휴대폰이다.
+
+```
+카메라 보드 ──사진(0.4초마다)──▶ 서버: 칸에 용기가 있는지 판단 ──"N번 칸 열기"──▶ 제어 보드: 열기 → 낙하 확인 → 닫기
+                                   ◀──────────────"dropped" 보고────────────────┘
+서버: 그 칸의 품목으로 1개 수거 처리 → 화면에 "인식 완료 N개"와 QR → 지갑 연결 → 정산
+```
+
+- 품목은 사진이 아니라 **칸**으로 정한다. 사진은 "칸에 뭔가 놓였다"를 알아채는 데만 쓰고, 그 순간 사진의 해시를 증빙으로 지급 기록에 남긴다.
+- 보상은 **낙하 센서가 확인한 건**만 준다. 안 떨어지면 화면에 "다시 넣어 주세요"가 뜬다.
+- 덮개 열림, 수거통 없음, 걸림, 보드·카메라 연결 끊김이면 화면에 "잠시 사용할 수 없습니다"와 사유가 뜬다. 이미 수거한 건의 QR·정산·지급 화면은 그 와중에도 끝까지 보여 준다.
+- 보드가 한 번도 붙지 않은 서버는 예전처럼 조작판만으로 돌아간다.
+
+펌웨어, 배선표, 처음 켤 때 확인 순서는 [firmware/README.md](firmware/README.md)에 있다. **펌웨어는 실물 보드에서 돌려 보지 못했다.**
+
+보드 없이 같은 흐름을 돌려 보려면 서버를 켠 뒤 가상 기기를 붙인다.
+
+```bash
+npm run display:local                              # 서버(:8787)와 화면
+npm run device:sim -- cup bowl                     # 컵 1개, 그릇 1개를 차례로 넣는다
+npm run device:sim -- stuck:cup bin-out bin-in     # 안 떨어지는 경우, 수거통을 뺐다 넣는 경우
+```
+
+휴대폰을 화면으로 쓸 때는 휴대폰 브라우저에서 화면 주소를 연다. 터치 기기에서는 화면을 꽉 채우고, 한 번 누르면 전체 화면이 된다. 화면 꺼짐 방지는 https나 localhost에서만 동작하므로, 안 되면 휴대폰 설정에서 화면 자동 꺼짐을 끈다.
 
 ## Devnet
 
@@ -231,7 +259,7 @@ WSL(Ubuntu)에서 실행한다. Rust, Solana CLI 4.1.2, Anchor 1.2.2, Node LTS�
 npm install
 anchor build
 npm run idl      # IDL을 sdk/idl 로 복사
-npm test         # 로컬 검증기를 띄워 49개 테스트 실행 (프로그램 26 + 지갑 연결 9 + 화면 상태 14)
+npm test         # 로컬 검증기를 띄워 전체 테스트 실행 (프로그램, 지갑 연결, 화면 상태, 실물 기기 흐름)
 npm run test:unit                # 체인 없이 지갑 연결·화면 상태 테스트만
 npm run demo:local               # QR 연결 → 인식(가정) → 견적 → 정산 → 화면·앱 표시를 순서대로 출력
 npm run demo:local -- 컵 그릇 그릇  # 인식 결과를 바꿔서 실행 (최대 6개)

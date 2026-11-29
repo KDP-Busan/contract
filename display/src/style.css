@@ -184,3 +184,12 @@ h1 { font-size: calc(var(--u) * 6.4); line-height: 1.16; font-weight: 800; lette
 /* 같은 화면을 부분 갱신할 때는 등장 애니메이션을 다시 돌리지 않는다 */
 #screen.still .tone-paid main { animation: none; }
 #screen.still .check path { animation: none; stroke-dashoffset: 0; }
+
+/* ---------- 휴대폰을 가로로 눕힌 화면 ---------- */
+/* 창을 꽉 채울 때는 노치·둥근 모서리를 피해 안쪽으로 들인다 */
+#screen.fill .frame {
+  padding-left: max(calc(var(--u) * 4), env(safe-area-inset-left));
+  padding-right: max(calc(var(--u) * 4), env(safe-area-inset-right));
+  padding-bottom: max(calc(var(--u) * 2.5), env(safe-area-inset-bottom));
+}
+#screen.fill { height: 100dvh; }

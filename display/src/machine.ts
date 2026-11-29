@@ -33,6 +33,8 @@ export type Screen =
   | { kind: "linked" }
   /** 용기가 들어와 카메라가 인식하는 중. */
   | { kind: "scanning"; since: number }
+  /** 잠깐 띄우는 안내 (예: 용기를 확인하지 못했으니 다시 넣어 달라). */
+  | { kind: "notice"; code: string; at: number }
   /** 인식됨, 지갑 연결됨. pending = 아직 온체인 확정을 못 본 반납 건. */
   | { kind: "processing"; itemTypes: number[]; pending: string[]; since: number; delayed: boolean; signature: string | null }
   /** 인식됐는데 지갑이 없음. 수령 QR을 띄우고 연결을 기다린다. */
@@ -47,6 +49,8 @@ export interface DisplayState {
   campaign: CampaignInfo | null;
   /** qr = QR에 넣는 문자열, link = 휴대폰에서 열리는 연결 페이지 주소. */
   session: { sessionId: string; qr: string; link?: string; expiresAt: number } | null;
+  /** 기기를 쓸 수 없는 사유 (덮개 열림, 수거통 없음, 걸림, 연결 끊김 등). 없으면 null. */
+  fault: string | null;
   /** 현재 세션에 연결된 수령 지갑. */
   wallet: string | null;
   screen: Screen;
@@ -59,6 +63,11 @@ export type DisplayEvent =
   /** 서버가 연 세션. sessionId가 바뀌면 새 방문객이다. expiresAt은 유닉스 초. */
   | { type: "session"; sessionId: string; qr: string; link?: string; expiresAt: number }
   | { type: "linked"; wallet: string; now: number }
+  /** 기기가 사용 불가 상태가 됐다 / 풀렸다. */
+  | { type: "fault"; code: string }
+  | { type: "faultCleared" }
+  /** 잠깐 띄울 안내. */
+  | { type: "notice"; code: string; now: number }
   /** 용기가 투입돼 카메라가 인식을 시작했다. */
   | { type: "scanning"; now: number }
   /** 인식과 낙하 확인이 끝난 반납 건. returnIds는 서버가 붙인 ID. */
@@ -73,6 +82,7 @@ export const initialState: DisplayState = {
   online: false,
   campaign: null,
   session: null,
+  fault: null,
   wallet: null,
   screen: { kind: "idle" },
 };
@@ -115,8 +125,21 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
       return next;
     }
 
+    case "fault":
+      return state.fault === event.code ? state : { ...state, fault: event.code };
+
+    case "faultCleared":
+      return state.fault === null ? state : { ...state, fault: null };
+
+    case "notice":
+      // 정산이 걸린 화면은 가리지 않는다
+      if (screen.kind === "processing" || screen.kind === "paid") return state;
+      // 이미 수거된 건이 있으면 그 화면(개수와 QR)을 유지한다
+      if (screen.kind === "claim") return state;
+      return { ...state, screen: { kind: "notice", code: event.code, at: event.now } };
+
     case "scanning":
-      if (screen.kind !== "idle" && screen.kind !== "linked") return state;
+      if (screen.kind !== "idle" && screen.kind !== "linked" && screen.kind !== "notice") return state;
       return { ...state, screen: { kind: "scanning", since: event.now } };
 
     case "recognized": {
@@ -167,7 +190,7 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
       if (screen.kind === "processing" && !screen.delayed && event.now - screen.since >= DELAY_AFTER_MS) {
         return { ...state, screen: { ...screen, delayed: true } };
       }
-      if ((screen.kind === "paid" || screen.kind === "noReward") && event.now - screen.at >= DONE_AFTER_MS) {
+      if ((screen.kind === "paid" || screen.kind === "noReward" || screen.kind === "notice") && event.now - screen.at >= DONE_AFTER_MS) {
         return { ...state, screen: home(state.wallet) };
       }
       if (screen.kind === "scanning" && event.now - screen.since >= SCAN_TIMEOUT_MS) {
@@ -194,6 +217,15 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
 // ---------------------------------------------------------------------------
 // 화면에 쓰는 계산
 // ---------------------------------------------------------------------------
+
+/**
+ * 지금 "사용할 수 없음" 화면을 띄워야 하는가.
+ * 이미 수거한 건의 정산·지급 화면은 고장 중에도 끝까지 보여 준다.
+ */
+export function showsFault(state: DisplayState): boolean {
+  const kind = state.screen.kind;
+  return state.fault !== null && (kind === "idle" || kind === "linked" || kind === "scanning" || kind === "notice");
+}
 
 /** 품목별 개수 × 단가. 캠페인 정보를 아직 못 읽었으면 null. */
 export function quoteOf(state: DisplayState, itemTypes: number[]): Quote | null {

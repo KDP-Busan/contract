@@ -13,6 +13,7 @@ import {
   quoteOf,
   rewardBlock,
   shortAddress,
+  showsFault,
 } from "./machine";
 
 export interface ViewConfig {
@@ -84,6 +85,22 @@ const REASONS: Record<NoRewardReason, { title: string; detail: string }> = {
   limit: { title: "이 기기의 보상 한도에 도달했습니다", detail: "용기는 정상적으로 반납되었습니다." },
   unclaimed: { title: "보상 수령 시간이 지났습니다", detail: "용기는 정상적으로 반납되었습니다." },
   error: { title: "보상을 처리하지 못했습니다", detail: "반납은 기록되었습니다. 운영자에게 문의해 주세요." },
+};
+
+/** 기기를 쓸 수 없을 때의 안내. 방문객이 할 수 있는 일이 있으면 같이 적는다. */
+const FAULTS: Record<string, { title: string; detail: string }> = {
+  lidOpen: { title: "덮개가 열려 있습니다", detail: "덮개를 닫으면 다시 사용할 수 있습니다." },
+  binMissing: { title: "수거통이 빠져 있습니다", detail: "운영자가 수거통을 넣으면 다시 사용할 수 있습니다." },
+  floorOpen: { title: "바닥판이 열려 있습니다", detail: "운영자에게 알려 주세요." },
+  jam: { title: "용기가 걸렸습니다", detail: "손을 넣지 말고 운영자에게 알려 주세요." },
+  deviceOffline: { title: "기기 연결이 끊겼습니다", detail: "잠시 뒤 다시 시도해 주세요." },
+  cameraOffline: { title: "카메라 연결이 끊겼습니다", detail: "잠시 뒤 다시 시도해 주세요." },
+  fault: { title: "점검이 필요합니다", detail: "운영자에게 알려 주세요." },
+};
+const NOTICES: Record<string, { title: string; detail: string }> = {
+  notDropped: { title: "용기를 확인하지<br />못했습니다", detail: "용기를 꺼내 다시 넣어 주세요. 이번 건은 보상에 포함되지 않았습니다." },
+  jam: { title: "용기가 걸렸습니다", detail: "손을 넣지 말고 운영자에게 알려 주세요." },
+  blocked: { title: "지금은 받을 수<br />없습니다", detail: "덮개와 수거통을 확인한 뒤 다시 넣어 주세요." },
 };
 
 const qrCache = new Map<string, string>();
@@ -172,7 +189,27 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
   let main = "";
   let bar = "";
 
-  switch (screen.kind) {
+  const faultInfo = showsFault(state) ? (FAULTS[state.fault!] ?? FAULTS.fault) : null;
+  if (faultInfo) {
+    tone = "muted";
+    main = `<section class="center">
+      <p class="status wait">사용 중지</p>
+      <h1>잠시 사용할 수<br />없습니다</h1>
+      <p class="lead">${faultInfo.title}<br />${faultInfo.detail}</p>
+    </section>`;
+  } else switch (screen.kind) {
+    case "notice": {
+      const notice = NOTICES[screen.code] ?? NOTICES.notDropped;
+      tone = "amber";
+      main = `<section class="center">
+        <p class="status wait">다시 넣어 주세요</p>
+        <h1>${notice.title}</h1>
+        <p class="lead">${notice.detail}</p>
+      </section>`;
+      bar = `<div class="countbar" style="animation-duration:${DONE_AFTER_MS}ms"></div>`;
+      break;
+    }
+
     case "idle":
       if (block) {
         tone = "muted";
@@ -279,6 +316,8 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
 
   const health = !state.online
     ? { cls: "off", text: "서버 연결 중…" }
+    : state.fault
+      ? { cls: "warn", text: "사용 중지" }
     : !campaign
       ? { cls: "off", text: "체인 정보 읽는 중…" }
       : block
@@ -291,7 +330,7 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
       : "";
   const showWallet = screen.kind === "processing" || screen.kind === "paid";
 
-  return `<div class="frame tone-${tone}" data-screen="${screen.kind}">
+  return `<div class="frame tone-${tone}" data-screen="${faultInfo ? "fault" : screen.kind}">
     ${tone === "paid" ? '<div class="wash"></div>' : ""}
     <header>
       <span class="brand">다회용기 반납기${cfg.mock ? ' <em class="mock">시연 모드</em>' : ""}</span>
