@@ -11,10 +11,18 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <time.h>
 
 #include "esp_camera.h"
 
 #include "config.h"
+
+#ifndef SERVER_ROOT_CA
+#define SERVER_ROOT_CA ""
+#endif
+#ifndef ALLOW_PLAINTEXT_LOCAL
+#define ALLOW_PLAINTEXT_LOCAL false
+#endif
 
 static bool startCamera() {
   camera_config_t config = {};
@@ -60,19 +68,22 @@ static bool startCamera() {
 }
 
 static void sendFrame() {
+  const String url = String(SERVER_URL) + "/device/frame";
+  const bool https = url.startsWith("https://");
+  if (https ? !SERVER_ROOT_CA[0] || time(nullptr) < 1700000000 :
+      !ALLOW_PLAINTEXT_LOCAL || !url.startsWith("http://")) return;
   camera_fb_t *frame = esp_camera_fb_get();
   if (!frame) {
     Serial.println("사진을 찍지 못함");
     return;
   }
 
-  const String url = String(SERVER_URL) + "/device/frame";
   WiFiClient plain;
   WiFiClientSecure secure;
-  secure.setInsecure(); // 시연용: 인증서를 검증하지 않는다
+  if (https) secure.setCACert(SERVER_ROOT_CA);
   HTTPClient http;
   http.setTimeout(4000);
-  const bool began = url.startsWith("https") ? http.begin(secure, url) : http.begin(plain, url);
+  const bool began = https ? http.begin(secure, url) : http.begin(plain, url);
   if (began) {
     http.addHeader("content-type", "image/jpeg");
     http.addHeader("x-device-token", DEVICE_TOKEN);
@@ -105,7 +116,10 @@ void loop() {
     Serial.println("와이파이 연결 중…");
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(250);
-    if (WiFi.status() == WL_CONNECTED) Serial.printf("연결됨 %s\n", WiFi.localIP().toString().c_str());
+    if (WiFi.status() == WL_CONNECTED) {
+      configTime(0, 0, "pool.ntp.org", "time.google.com");
+      Serial.printf("연결됨 %s\n", WiFi.localIP().toString().c_str());
+    }
     return;
   }
   const uint32_t startedAt = millis();

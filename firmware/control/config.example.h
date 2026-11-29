@@ -4,9 +4,11 @@
 // ---------------------------------------------------------------- 네트워크
 #define WIFI_SSID "와이파이 이름"
 #define WIFI_PASSWORD "와이파이 비밀번호"
-// 서버 주소. 끝에 / 없이. 같은 공유기면 http://PC의IP:8787, 터널이면 https://xxxx.lhr.life
-#define SERVER_URL "http://192.168.0.10:8787"
-// 서버를 켤 때 로그에 나오는 "기기 토큰". 서버를 DEVICE_TOKEN=값 으로 켜면 고정된다.
+// 서버 주소의 호스트를 검증할 루트 CA 인증서(PEM)를 설정한다.
+#define SERVER_URL "https://반납기서버주소"
+#define SERVER_ROOT_CA ""
+#define ALLOW_PLAINTEXT_LOCAL false
+// 서버와 두 보드에 같은 기기 토큰을 넣는다.
 #define DEVICE_TOKEN ""
 
 // ---------------------------------------------------------------- 핀 (ESP32-S3-DevKitC-1 N16R8)
