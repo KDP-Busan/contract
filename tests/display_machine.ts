@@ -14,6 +14,7 @@ import {
   showsFault,
 } from "../display/src/machine";
 import { returnIdHex } from "../sdk/return-vault";
+import { render } from "../display/src/view";
 
 describe("display machine (기기 화면 상태)", () => {
   const T0 = 1_800_000_000_000;
@@ -33,7 +34,7 @@ describe("display machine (기기 화면 상태)", () => {
   const ready = run([{ type: "connection", online: true }, { type: "campaign", campaign }, session("a")]);
   const ids = ["r1", "r2", "r3"];
   const recognized: DisplayEvent = { type: "recognized", itemTypes: [0, 0, 1], returnIds: ids, now: T0 };
-  const settled = (returnIds: string[], now = T0 + 2000): DisplayEvent => ({
+  const settled = (returnIds: string[], now = T0 + 2000): Extract<DisplayEvent, { type: "settled" }> => ({
     type: "settled",
     returnIdHashes: returnIds.map(returnIdHex),
     signature: "sig",
@@ -77,6 +78,20 @@ describe("display machine (기기 화면 상태)", () => {
   it("남의 반납 건이 확정된 것은 무시한다", () => {
     const s = run([{ type: "linked", wallet: "WALLET", now: T0 }, recognized], ready);
     assert.equal(reduce(s, settled(["other"])).screen.kind, "processing");
+  });
+
+  it("단가 갱신과 수거 이벤트 재전송 뒤에도 실제 지급 합계를 유지한다", () => {
+    let s = run([{ type: "linked", wallet: "WALLET", now: T0 }, recognized], ready);
+    const first = returnIdHex(ids[0]);
+    const second = returnIdHex(ids[1]);
+    const third = returnIdHex(ids[2]);
+    s = reduce(s, { ...settled([ids[0]]), amounts: new Map([[first, 100n]]) });
+    s = reduce(s, recognized);
+    assert.deepInclude(s.screen, { itemTypes: [0, 0, 1] });
+    s = reduce(s, { ...settled(ids.slice(1)), amounts: new Map([[second, 100n], [third, 150n]]) });
+    s = reduce(s, { type: "campaign", campaign: { ...campaign, rates: [500n, 600n] } });
+    assert.deepInclude(s.screen, { kind: "paid", total: 350n });
+    assert.include(render(s, { unit: "토큰", mock: false }), "+350</span>");
   });
 
   it("지갑 없이 투입하면 수령 QR을 띄우고, 연결되면 처리 중으로 넘어간다", () => {

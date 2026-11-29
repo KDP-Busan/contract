@@ -7,6 +7,8 @@
 cd "$(dirname "$0")/.."
 . scripts/env.sh
 set -e
+: "${KIOSK_TOKEN:?운영자 토큰 필요}"
+: "${DEVICE_TOKEN:?기기 토큰 필요}"
 PORT="${KIOSK_PORT:-8787}"
 npx vite build display >/dev/null
 LOG="$(mktemp)"

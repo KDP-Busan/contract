@@ -22,13 +22,13 @@ const SEEN_FRAMES = 2;
 /** 칸이 비었다고 인정하는 연속 사진 수. */
 const CLEAR_FRAMES = 2;
 /** 열기 명령을 보낸 뒤 이 시간 안에 결과가 없으면 실패로 본다. */
-const COMMAND_TIMEOUT_MS = 12_000;
+export const COMMAND_TIMEOUT_MS = 12_000;
 /** 제어 보드 보고가 이 시간 넘게 없으면 연결이 끊긴 것으로 본다. */
 const DEVICE_TIMEOUT_MS = 4_000;
 /** 카메라 사진이 이 시간 넘게 없으면 연결이 끊긴 것으로 본다. */
 const CAMERA_TIMEOUT_MS = 6_000;
 
-export type DropResult = "dropped" | "timeout" | "jam" | "blocked";
+export type DropResult = "dropped" | "timeout" | "jam" | "blocked" | "interrupted";
 
 export interface DeviceReport {
   /** 덮개가 닫혀 있는가. */
@@ -59,16 +59,18 @@ export interface BayEvents {
   /** 용기가 보여 바닥판을 열기 시작했다. */
   onScanning(bay: number): void;
   /** 낙하 센서로 수거가 확인됐다. evidence는 감지 순간 사진의 해시. */
-  onCollected(bay: number, evidence: Uint8Array | null): void;
+  onCollected(bay: number, evidence: Uint8Array | null, id: number): void;
   /** 열었지만 수거를 확인하지 못했다. */
-  onMissed(bay: number, result: Exclude<DropResult, "dropped"> | "noResponse"): void;
+  onMissed(bay: number, result: Exclude<DropResult, "dropped"> | "noResponse", id: number): void;
   /** 사용 불가 사유가 생기거나 바뀌었다. null이면 정상으로 돌아왔다. */
   onService(block: ServiceBlock | null): void;
+  allocate?(bay: number, evidence: Uint8Array | null, now: number): number | null;
+  recorded?(id: number, bay: number): boolean;
 }
 
 type Phase =
   | { kind: "idle"; seen: number }
-  | { kind: "opening"; id: number; since: number; evidence: Uint8Array | null }
+  | { kind: "opening"; id: number; since: number; evidence: Uint8Array | null; offered: boolean; timedOut?: boolean }
   | { kind: "clearing"; clear: number };
 
 export class BayController {
@@ -76,6 +78,7 @@ export class BayController {
   private report: DeviceReport | null = null;
   private reportAt = -Infinity;
   private frameAt = -Infinity;
+  private latestPresence: boolean[] = [];
   private nextId = 1;
   private acked: number[] = [];
   private block: ServiceBlock | null | undefined = undefined;
@@ -85,6 +88,16 @@ export class BayController {
     /** false면 카메라 없이 운영한다 (시험용). */
     private readonly requireCamera = true,
   ) {}
+
+  restore(id: number, bay: number, since: number, evidence: Uint8Array | null): void {
+    this.phases[bay] = { kind: "opening", id, since, evidence, offered: true };
+  }
+
+  clearResolved(id: number): void {
+    this.phases.forEach((phase, bay) => {
+      if (phase.kind === "opening" && phase.id === id) this.phases[bay] = { kind: "clearing", clear: 0 };
+    });
+  }
 
   /** 지금 사용을 막는 사유. */
   serviceBlock(now: number): ServiceBlock | null {
@@ -114,16 +127,22 @@ export class BayController {
   /** 카메라 사진 한 장의 칸별 판단. */
   onFrame(present: boolean[], evidence: Uint8Array | null, now: number) {
     this.frameAt = now;
+    this.latestPresence = present.slice(0, BAY_COUNT);
     this.refreshService(now);
-    present.slice(0, BAY_COUNT).forEach((seen, bay) => {
+    this.latestPresence.forEach((seen, bay) => {
       const phase = this.phases[bay];
       if (phase.kind === "idle") {
         phase.seen = seen ? phase.seen + 1 : 0;
         // 한 번에 한 칸만 연다 (서보 전원 여유, 낙하 확인의 명확성)
         if (phase.seen >= SEEN_FRAMES && !this.busy && this.block === null) {
-          this.phases[bay] = { kind: "opening", id: this.nextId++, since: now, evidence };
+          const id = this.events.allocate ? this.events.allocate(bay, evidence, now) : this.nextId++;
+          if (id === null) return;
+          this.phases[bay] = { kind: "opening", id, since: now, evidence, offered: false };
           this.events.onScanning(bay);
         }
+      } else if (phase.kind === "opening" && !phase.offered && !seen) {
+        this.events.onMissed(bay, "blocked", phase.id);
+        this.phases[bay] = { kind: "clearing", clear: 0 };
       } else if (phase.kind === "clearing") {
         phase.clear = seen ? 0 : phase.clear + 1;
         if (phase.clear >= CLEAR_FRAMES) this.phases[bay] = { kind: "idle", seen: 0 };
@@ -137,30 +156,35 @@ export class BayController {
     this.reportAt = now;
 
     for (const done of report.done ?? []) {
-      if (!this.acked.includes(done.id)) this.acked.push(done.id);
       const phase = this.phases[done.bay];
-      if (phase?.kind !== "opening" || phase.id !== done.id) continue; // 이미 처리한 결과
-      this.phases[done.bay] = { kind: "clearing", clear: 0 };
-      if (done.result === "dropped") this.events.onCollected(done.bay, phase.evidence);
-      else this.events.onMissed(done.bay, done.result);
+      if (phase?.kind === "opening" && phase.id === done.id) {
+        if (done.result === "dropped") this.events.onCollected(done.bay, phase.evidence, done.id);
+        else this.events.onMissed(done.bay, done.result, done.id);
+        this.phases[done.bay] = { kind: "clearing", clear: 0 };
+      } else if (!this.events.recorded?.(done.id, done.bay) && !this.acked.includes(done.id)) {
+        continue;
+      }
+      if (!this.acked.includes(done.id)) this.acked.push(done.id);
     }
     if (this.acked.length > 16) this.acked = this.acked.slice(-16);
 
-    this.refreshService(now);
+    this.tick(now);
     const opening = this.phases.findIndex((p) => p.kind === "opening");
     const phase = this.phases[opening];
-    return {
-      open: phase?.kind === "opening" ? { id: phase.id, bay: opening } : null,
-      ack: [...this.acked],
-    };
+    let open: DeviceReply["open"] = null;
+    if (phase?.kind === "opening" && !phase.timedOut && this.block === null && this.latestPresence[opening]) {
+      phase.offered = true;
+      open = { id: phase.id, bay: opening };
+    }
+    return { open, ack: [...this.acked] };
   }
 
   /** 주기적으로 부른다. 응답 없는 명령과 끊긴 연결을 정리한다. */
   tick(now: number) {
     this.phases.forEach((phase, bay) => {
-      if (phase.kind === "opening" && now - phase.since > COMMAND_TIMEOUT_MS) {
-        this.phases[bay] = { kind: "clearing", clear: 0 };
-        this.events.onMissed(bay, "noResponse");
+      if (phase.kind === "opening" && !phase.timedOut && now - phase.since > COMMAND_TIMEOUT_MS) {
+        phase.timedOut = true;
+        this.events.onMissed(bay, "noResponse", phase.id);
       }
     });
     this.refreshService(now);

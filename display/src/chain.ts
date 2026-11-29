@@ -39,18 +39,12 @@ export function watchChain(
 
   // 1) 지급 확정 이벤트. 이 기기에서 나간 지급만 받는다.
   onReturnsSettled(program, { campaign, deviceKey }, (notice) => {
-    dispatch({
-      type: "settled",
-      returnIdHashes: notice.returnIdHashes,
-      signature: notice.signature,
-      vaultBalance: notice.vaultBalance,
-      now: Date.now(),
-    });
+    void pollReceipts(notice);
   });
 
   // 2) 이벤트를 놓쳤을 때를 대비해, 기다리는 건이 있으면 Receipt 계정을 직접 확인한다.
   let polling = false;
-  async function pollReceipts() {
+  async function pollReceipts(notice?: { returnIdHashes: string[]; signature: string }) {
     const { screen } = getState();
     if (polling || (screen.kind !== "processing" && screen.kind !== "claim") || screen.pending.length === 0) return;
     polling = true;
@@ -59,9 +53,16 @@ export function watchChain(
       const receipts = await program.account.receipt.fetchMultiple(
         pending.map((hash) => receiptPda(program.programId, device, fromHex(hash))),
       );
-      const settled = pending.filter((_, i) => receipts[i] !== null);
-      if (settled.length > 0) {
-        dispatch({ type: "settled", returnIdHashes: settled, signature: null, now: Date.now() });
+      const found = receipts.flatMap((receipt, i) => receipt ? [[pending[i], receipt] as const] : []);
+      if (found.length > 0) {
+        const settled = found.map(([hash]) => hash);
+        dispatch({
+          type: "settled", returnIdHashes: settled,
+          amounts: new Map(found.map(([hash, receipt]) => [hash, BigInt(receipt.amount.toString())])),
+          recipient: found[0][1].recipient.toBase58(),
+          signature: notice && settled.some((hash) => notice.returnIdHashes.includes(hash)) ? notice.signature : null,
+          now: Date.now(),
+        });
         void refreshCampaign();
       }
     } catch (e) {
@@ -73,5 +74,5 @@ export function watchChain(
 
   void refreshCampaign();
   setInterval(refreshCampaign, CAMPAIGN_REFRESH_MS);
-  setInterval(pollReceipts, RECEIPT_POLL_MS);
+  setInterval(() => void pollReceipts(), RECEIPT_POLL_MS);
 }

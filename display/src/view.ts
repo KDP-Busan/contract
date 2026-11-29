@@ -83,7 +83,7 @@ const REASONS: Record<NoRewardReason, { title: string; detail: string }> = {
   closed: { title: "보상 접수가 마감되었습니다", detail: "용기는 정상적으로 반납되었습니다." },
   budget: { title: "보상 예산이 모두 소진되었습니다", detail: "용기는 정상적으로 반납되었습니다." },
   limit: { title: "이 기기의 보상 한도에 도달했습니다", detail: "용기는 정상적으로 반납되었습니다." },
-  unclaimed: { title: "보상 수령 시간이 지났습니다", detail: "용기는 정상적으로 반납되었습니다." },
+  unclaimed: { title: "보상 수령 시간이 지났습니다", detail: "반납 기록은 보관됩니다. 운영자에게 QR 재발급을 요청해 주세요." },
   error: { title: "보상을 처리하지 못했습니다", detail: "반납은 기록되었습니다. 운영자에게 문의해 주세요." },
 };
 
@@ -215,7 +215,7 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
         tone = "muted";
         main = `<section class="center">
           <p class="eyebrow">안내</p>
-          <h1>지금은 보상 없이<br />반납만 가능합니다</h1>
+          <h1>지금은 반납을<br />접수할 수 없습니다</h1>
           <p class="lead">${REASONS[block].title}</p>
         </section>`;
       } else {
@@ -234,7 +234,7 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
       main = `<section class="center">
         <p class="status ok">${CHECK}지갑 연결됨 · ${state.wallet ? esc(shortAddress(state.wallet)) : ""}</p>
         <h1>용기를 투입구에<br />넣어 주세요</h1>
-        ${block ? `<p class="lead warn">${REASONS[block].title} — 보상 없이 반납됩니다</p>` : rateCard()}
+        ${block ? `<p class="lead warn">${REASONS[block].title}</p>` : rateCard()}
         ${state.session ? `<p class="hint"><span data-until="${state.session.expiresAt}"></span> 안에 투입해 주세요</p>` : ""}
       </section>`;
       break;
@@ -262,7 +262,7 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
           ${
             screen.delayed
               ? `<p class="status wait"><span class="spinner"></span>지급이 늦어지고 있습니다</p>
-                 <p class="lead">반납은 기록되었습니다. 보상은 자동으로 지급되니 기다리지 않으셔도 됩니다. 지갑에서 확인할 수 있습니다.</p>`
+                 <p class="lead">반납이 기록되었습니다. 지갑에서 상태를 확인하거나 운영자에게 문의해 주세요.</p>`
               : `<p class="status work"><span class="spinner"></span>보상 처리 중</p>
                  <p class="lead">${confirmed > 0 ? `${count}건 중 ${confirmed}건 지급 확인` : "블록체인에서 지급을 확인하고 있습니다"}</p>`
           }
@@ -285,15 +285,14 @@ export function render(state: DisplayState, cfg: ViewConfig): string {
     }
 
     case "paid": {
-      const quote = quoteOf(state, screen.itemTypes);
       tone = "paid";
       main = `<section class="pair">
         <div class="receipt">
           <p class="status done">${CHECK}지급 완료</p>
-          ${total("받은 보상", quote?.total ?? null, "+")}
+          ${total("받은 보상", screen.total ?? null, "+")}
         </div>
         <div class="receipt">
-          ${rows(screen.itemTypes, quote?.lines ?? null)}
+          ${rows(screen.itemTypes, null)}
           <p class="lead">감사합니다. 보상은 연결한 지갑에서 확인할 수 있습니다.</p>
         </div>
       </section>`;

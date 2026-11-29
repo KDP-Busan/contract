@@ -84,6 +84,45 @@ export async function loadDevnetCampaign() {
   };
 }
 
+/** 기기 서버에 정산 권한만 준다. 배포 설정과 체인 계정이 어긋나면 접수 전에 중지한다. */
+export async function loadDevnetKioskCampaign() {
+  const config = readConfig();
+  if (!config.campaign || !config.mint || !config.vault || !config.device || !config.deviceKey || !config.settler) {
+    throw new Error("Devnet 캠페인 배포 설정이 필요합니다");
+  }
+  const connection = new Connection(RPC_URL, "confirmed");
+  const settlerPath = process.env.KIOSK_SETTLER_KEYPAIR ?? join(KEYS_DIR, "devnet-settler.json");
+  if (!existsSync(settlerPath)) throw new Error("등록된 승인 서명자의 파일 경로를 KIOSK_SETTLER_KEYPAIR에 지정해 주세요");
+  const settler = loadKeypair(settlerPath);
+  const campaign = new PublicKey(config.campaign);
+  const deviceKey = new PublicKey(config.deviceKey);
+  const mint = new PublicKey(config.mint);
+  const vault = new PublicKey(config.vault);
+  const server = rv.getProgram(new anchor.AnchorProvider(connection, new anchor.Wallet(settler), OPTS));
+  const reader = rv.getProgram({ connection });
+  const programId = server.programId;
+  const device = rv.devicePda(programId, campaign, deviceKey);
+  const [campaignAccount, deviceAccount] = await Promise.all([
+    reader.account.campaign.fetch(campaign), reader.account.device.fetch(device),
+  ]);
+  if (config.programId !== programId.toBase58() || config.device !== device.toBase58() ||
+      config.settler !== settler.publicKey.toBase58() || !campaignAccount.settler.equals(settler.publicKey) ||
+      !campaignAccount.mint.equals(mint) || !campaignAccount.vault.equals(vault) ||
+      !deviceAccount.campaign.equals(campaign) || !deviceAccount.deviceKey.equals(deviceKey)) {
+    throw new Error("등록된 Devnet 프로그램, 기기 또는 승인 서명자가 설정과 일치하지 않습니다");
+  }
+  const setIntake = (open: boolean) => {
+    const adminPath = process.env.KIOSK_ADMIN_KEYPAIR;
+    if (!adminPath) throw new Error("접수 변경은 캠페인 관리자 권한이 필요합니다");
+    const authority = loadKeypair(adminPath);
+    if (!campaignAccount.authority.equals(authority.publicKey)) throw new Error("캠페인 관리자 주소가 다릅니다");
+    const admin = rv.getProgram(new anchor.AnchorProvider(connection, new anchor.Wallet(authority), OPTS));
+    return (open ? admin.methods.resumeIntake() : admin.methods.pauseIntake())
+      .accountsStrict({ authority: authority.publicKey, campaign }).rpc();
+  };
+  return { connection, settler, campaign, deviceKey, device, mint, vault, programId, server, reader, rpcUrl: RPC_URL, setIntake };
+}
+
 /**
  * Devnet에 토큰·캠페인·볼트·반납기를 만들고 예산을 넣는다.
  * 이미 있는 것은 건너뛰므로 여러 번 실행해도 된다.

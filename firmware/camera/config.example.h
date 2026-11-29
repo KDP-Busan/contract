@@ -4,7 +4,9 @@
 #define WIFI_SSID "와이파이 이름"
 #define WIFI_PASSWORD "와이파이 비밀번호"
 // 제어 보드와 같은 서버 주소, 같은 기기 토큰
-#define SERVER_URL "http://192.168.0.10:8787"
+#define SERVER_URL "https://반납기서버주소"
+#define SERVER_ROOT_CA ""
+#define ALLOW_PLAINTEXT_LOCAL false
 #define DEVICE_TOKEN ""
 
 // 사진을 보내는 간격. 서버는 연속 2장에 용기가 보여야 바닥판을 연다.

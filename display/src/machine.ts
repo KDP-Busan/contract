@@ -36,11 +36,11 @@ export type Screen =
   /** 잠깐 띄우는 안내 (예: 용기를 확인하지 못했으니 다시 넣어 달라). */
   | { kind: "notice"; code: string; at: number }
   /** 인식됨, 지갑 연결됨. pending = 아직 온체인 확정을 못 본 반납 건. */
-  | { kind: "processing"; itemTypes: number[]; pending: string[]; since: number; delayed: boolean; signature: string | null }
+  | { kind: "processing"; itemTypes: number[]; pending: string[]; since: number; delayed: boolean; signature: string | null; known?: string[]; total?: bigint; visitId?: string }
   /** 인식됐는데 지갑이 없음. 수령 QR을 띄우고 연결을 기다린다. */
-  | { kind: "claim"; itemTypes: number[]; pending: string[] }
+  | { kind: "claim"; itemTypes: number[]; pending: string[]; known?: string[]; total?: bigint; visitId?: string }
   /** wallet은 지급받은 지갑. 다음 방문객 세션이 열려도 이 화면에서는 그대로 보여 준다. */
-  | { kind: "paid"; itemTypes: number[]; wallet: string | null; signature: string | null; at: number }
+  | { kind: "paid"; itemTypes: number[]; wallet: string | null; signature: string | null; at: number; total?: bigint }
   | { kind: "noReward"; count: number; reason: NoRewardReason; at: number };
 
 export interface DisplayState {
@@ -74,7 +74,8 @@ export type DisplayEvent =
   | { type: "recognized"; itemTypes: number[]; returnIds: string[]; now: number }
   | { type: "noReward"; count: number; reason: NoRewardReason; now: number }
   /** 체인에서 확인한 지급. returnIdHashes는 returnIdHex 값. */
-  | { type: "settled"; returnIdHashes: string[]; signature: string | null; vaultBalance?: bigint; now: number }
+  | { type: "settled"; returnIdHashes: string[]; signature: string | null; vaultBalance?: bigint;
+      amounts?: Map<string, bigint>; recipient?: string; now: number }
   | { type: "tick"; now: number }
   | { type: "reset" };
 
@@ -102,23 +103,26 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
       const session = { sessionId: event.sessionId, qr: event.qr, link: event.link, expiresAt: event.expiresAt };
       if (state.session?.sessionId === event.sessionId) return { ...state, session };
       // 새 방문객: 지갑 연결을 푼다. 진행 중인 화면은 끝까지 보여준다.
-      const resting = screen.kind === "idle" || screen.kind === "linked";
+      const resting = screen.kind === "idle" || screen.kind === "linked" || screen.kind === "claim";
       return { ...state, session, wallet: null, screen: resting ? { kind: "idle" } : screen };
     }
 
     case "linked": {
       const next = { ...state, wallet: event.wallet };
       if (screen.kind === "idle") return { ...next, screen: { kind: "linked" } };
-      if (screen.kind === "claim") {
+      if (screen.kind === "claim" && screen.visitId === state.session?.sessionId) {
         return {
           ...next,
           screen: {
             kind: "processing",
             itemTypes: screen.itemTypes,
             pending: screen.pending,
+            known: screen.known,
+            visitId: screen.visitId,
             since: event.now,
             delayed: false,
             signature: null,
+            total: screen.total,
           },
         };
       }
@@ -146,19 +150,30 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
       if (event.returnIds.length === 0 || event.returnIds.length !== event.itemTypes.length) return state;
       const hashes = event.returnIds.map(returnIdHex);
       // 처리 중에 더 넣으면 같은 화면에 합친다
-      const merging = screen.kind === "processing" || screen.kind === "claim";
-      const itemTypes = merging ? [...screen.itemTypes, ...event.itemTypes] : event.itemTypes;
-      const pending = merging ? [...screen.pending, ...hashes] : hashes;
-      if (!state.wallet) return { ...state, screen: { kind: "claim", itemTypes, pending } };
+      const visitId = state.session?.sessionId;
+      const merging = (screen.kind === "processing" || screen.kind === "claim") && screen.visitId === visitId;
+      const previousHashes = merging ? screen.known ?? screen.pending : [];
+      const newIndices = hashes.flatMap((hash, index) => previousHashes.includes(hash) ? [] : [index]);
+      if (newIndices.length === 0) return state;
+      const newItems = newIndices.map((index) => event.itemTypes[index]);
+      const newHashes = newIndices.map((index) => hashes[index]);
+      const itemTypes = merging ? [...screen.itemTypes, ...newItems] : newItems;
+      const pending = merging ? [...screen.pending, ...newHashes] : newHashes;
+      const total = merging ? screen.total : undefined;
+      const known = [...previousHashes, ...newHashes];
+      if (!state.wallet) return { ...state, screen: { kind: "claim", itemTypes, pending, known, total, visitId } };
       return {
         ...state,
         screen: {
           kind: "processing",
           itemTypes,
           pending,
-          since: screen.kind === "processing" ? screen.since : event.now,
-          delayed: screen.kind === "processing" ? screen.delayed : false,
-          signature: screen.kind === "processing" ? screen.signature : null,
+          known,
+          visitId,
+          since: merging && screen.kind === "processing" ? screen.since : event.now,
+          delayed: merging && screen.kind === "processing" ? screen.delayed : false,
+          signature: merging && screen.kind === "processing" ? screen.signature : null,
+          total,
         },
       };
     }
@@ -178,11 +193,16 @@ export function reduce(state: DisplayState, event: DisplayEvent): DisplayState {
       const pending = screen.pending.filter((id) => !done.has(id));
       if (pending.length === screen.pending.length) return campaign === state.campaign ? state : { ...state, campaign };
       const signature = event.signature ?? (screen.kind === "processing" ? screen.signature : null);
+      const total = event.amounts
+        ? screen.pending.reduce((sum, id) => sum + (done.has(id) ? event.amounts!.get(id) ?? 0n : 0n), screen.total ?? 0n)
+        : screen.total;
       if (pending.length === 0) {
-        return { ...state, campaign, screen: { kind: "paid", itemTypes: screen.itemTypes, wallet: state.wallet, signature, at: event.now } };
+        return { ...state, campaign, screen: {
+          kind: "paid", itemTypes: screen.itemTypes, wallet: event.recipient ?? state.wallet, signature, at: event.now, total,
+        } };
       }
-      if (screen.kind === "claim") return { ...state, campaign, screen: { ...screen, pending } };
-      return { ...state, campaign, screen: { ...screen, pending, signature } };
+      if (screen.kind === "claim") return { ...state, campaign, screen: { ...screen, pending, total } };
+      return { ...state, campaign, screen: { ...screen, pending, signature, total } };
     }
 
     case "tick": {

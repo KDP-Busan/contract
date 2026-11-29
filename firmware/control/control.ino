@@ -16,10 +16,20 @@
 #include <ArduinoJson.h>
 #include <ESP32Servo.h>
 #include <HTTPClient.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <cstring>
+#include <time.h>
 
 #include "config.h"
+
+#ifndef SERVER_ROOT_CA
+#define SERVER_ROOT_CA ""
+#endif
+#ifndef ALLOW_PLAINTEXT_LOCAL
+#define ALLOW_PLAINTEXT_LOCAL false
+#endif
 
 static const int BAYS = 2;
 
@@ -44,18 +54,41 @@ struct Cycle {
   uint32_t since = 0;
   bool dropped = false;
 };
+enum class Outcome : uint8_t { Dropped, Timeout, Jam, Blocked, Interrupted };
+static const char *resultName(Outcome result);
+static void pushDone(uint32_t id, int bay, Outcome result);
 struct Done {
   uint32_t id;
   int bay;
-  const char *result;
+  Outcome result;
+};
+
+static const char *resultName(Outcome result) {
+  switch (result) {
+    case Outcome::Dropped: return "dropped";
+    case Outcome::Timeout: return "timeout";
+    case Outcome::Jam: return "jam";
+    case Outcome::Blocked: return "blocked";
+    default: return "interrupted";
+  }
+}
+
+struct StoredCycle {
+  uint32_t lastStarted = 0;
+  uint32_t activeId = 0;
+  int activeBay = 0;
+  bool dropped = false;
+  int doneCount = 0;
+  Done doneList[4] = {};
 };
 
 static Servo servos[BAYS];
 static Cycle cycle;
-static Done doneList[4];
-static int doneCount = 0;
-static uint32_t lastStartedId = 0;
-static const char *fault = nullptr; // "jam" 이면 걸림
+static Preferences storage;
+static StoredCycle stored;
+static const char * volatile fault = nullptr;
+static bool recovering = false;
+static uint32_t recoverSince = 0;
 
 // 네트워크 작업과 제어 루프가 같이 보는 값은 이 잠금 안에서만 읽고 쓴다
 static SemaphoreHandle_t lock;
@@ -66,19 +99,59 @@ static bool pressed(int pin) { return digitalRead(pin) == SWITCH_PRESSED; }
 static bool floorClosed(int bay) { return pressed(PIN_FLOOR_CLOSED[bay]); }
 static bool binPresent(int bay) { return pressed(PIN_BIN[bay]); }
 static bool lidClosed() { return pressed(PIN_LID); }
+static bool storageFault() {
+  const char *current = fault;
+  return current && strcmp(current, "storage") == 0;
+}
 
-static void pushDone(uint32_t id, int bay, const char *result) {
+static bool saveState() {
+  if (storage.putBytes("state-v1", &stored, sizeof(stored)) == sizeof(stored)) return true;
+  fault = "storage";
+  return false;
+}
+
+static void stopDrive(int bay) {
+  if (servos[bay].attached()) servos[bay].detach();
+}
+
+static void drive(int bay, int degrees) {
+  if (!servos[bay].attached()) servos[bay].attach(PIN_SERVO[bay], 500, 2500);
+  servos[bay].write(degrees);
+}
+
+static void pushDone(uint32_t id, int bay, Outcome result) {
   xSemaphoreTake(lock, portMAX_DELAY);
-  if (doneCount < 4) doneList[doneCount++] = {id, bay, result};
+  const StoredCycle previous = stored;
+  stored.activeId = 0;
+  stored.dropped = false;
+  if (stored.doneCount < 4) {
+    stored.doneList[stored.doneCount++] = {id, bay, result};
+    if (!saveState()) stored = previous;
+  } else {
+    stored = previous;
+    fault = "storage";
+  }
   xSemaphoreGive(lock);
-  Serial.printf("칸 %d 열기 #%u → %s\n", bay, id, result);
+  Serial.printf("칸 %d 열기 #%u → %s\n", bay, id, resultName(result));
 }
 
 // ---------------------------------------------------------------- 열기 한 번
 static void startCycle(uint32_t id, int bay) {
-  lastStartedId = id;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (stored.activeId || id <= stored.lastStarted || stored.doneCount >= 4 || storageFault()) {
+    xSemaphoreGive(lock);
+    return;
+  }
+  const StoredCycle previous = stored;
+  stored.lastStarted = stored.activeId = id;
+  stored.activeBay = bay;
+  stored.dropped = false;
+  const bool saved = saveState();
+  if (!saved) stored = previous;
+  xSemaphoreGive(lock);
+  if (!saved) return;
   if (fault || !lidClosed() || !binPresent(bay) || !floorClosed(bay)) {
-    pushDone(id, bay, "blocked"); // 덮개 열림, 수거통 없음, 바닥판이 이미 열림
+    pushDone(id, bay, Outcome::Blocked);
     return;
   }
   beamHit[bay] = false;
@@ -87,21 +160,41 @@ static void startCycle(uint32_t id, int bay) {
   cycle.bay = bay;
   cycle.id = id;
   cycle.since = millis();
-  servos[bay].write(SERVO_OPEN_DEG[bay]);
+  drive(bay, SERVO_OPEN_DEG[bay]);
+}
+
+static bool stopOnInterlock() {
+  const int bay = cycle.bay;
+  if (lidClosed() && binPresent(bay)) return false;
+  stopDrive(bay);
+  fault = "interlock";
+  pushDone(cycle.id, bay, cycle.dropped ? Outcome::Dropped : Outcome::Interrupted);
+  cycle.phase = IDLE;
+  return true;
 }
 
 static void runCycle() {
   if (cycle.phase == IDLE) return;
   const int bay = cycle.bay;
-  const uint32_t elapsed = millis() - cycle.since;
-  if (beamHit[bay]) cycle.dropped = true;
-
-  // 덮개가 열리면 바로 닫는다 (손이 들어올 수 있다)
-  if (!lidClosed() && cycle.phase != CLOSING) {
-    servos[bay].write(SERVO_CLOSED_DEG[bay]);
-    cycle.phase = CLOSING;
-    cycle.since = millis();
+  if (storageFault()) {
+    stopDrive(bay);
+    cycle.phase = IDLE;
     return;
+  }
+  if (stopOnInterlock()) return;
+  const uint32_t elapsed = millis() - cycle.since;
+  if (beamHit[bay] && !cycle.dropped) {
+    cycle.dropped = true;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    stored.dropped = true;
+    const bool saved = saveState();
+    xSemaphoreGive(lock);
+    if (!saved) {
+      stopDrive(bay);
+      cycle.phase = IDLE;
+      return;
+    }
+    if (stopOnInterlock()) return;
   }
 
   switch (cycle.phase) {
@@ -116,18 +209,20 @@ static void runCycle() {
     case WAIT_DROP:
       // 떨어진 것을 봤으면 조금 더 열어 뒀다가 닫는다
       if ((cycle.dropped && elapsed >= 300) || elapsed >= DROP_WAIT_MS) {
-        servos[bay].write(SERVO_CLOSED_DEG[bay]);
+        drive(bay, SERVO_CLOSED_DEG[bay]);
         cycle.phase = CLOSING;
         cycle.since = millis();
       }
       break;
     case CLOSING:
       if (floorClosed(bay)) {
-        pushDone(cycle.id, bay, cycle.dropped ? "dropped" : "timeout");
+        stopDrive(bay);
+        pushDone(cycle.id, bay, cycle.dropped ? Outcome::Dropped : Outcome::Timeout);
         cycle.phase = IDLE;
       } else if (elapsed >= CLOSE_MOVE_MS) {
         fault = "jam"; // 닫히지 않음. 복구 버튼을 누를 때까지 멈춘다.
-        pushDone(cycle.id, bay, cycle.dropped ? "dropped" : "jam");
+        stopDrive(bay);
+        pushDone(cycle.id, bay, cycle.dropped ? Outcome::Dropped : Outcome::Interrupted);
         cycle.phase = IDLE;
       }
       break;
@@ -141,18 +236,32 @@ static void handleRecover() {
   static uint32_t pressedAt = 0;
   static bool handled = false; // 한 번 누르면 한 번만 동작
   const bool down = digitalRead(PIN_RECOVER) == LOW;
+  const bool safe = !storageFault() && lidClosed() && binPresent(0) && binPresent(1);
+  if (recovering) {
+    if (safe && !(floorClosed(0) && floorClosed(1)) && millis() - recoverSince < CLOSE_MOVE_MS) return;
+    for (int bay = 0; bay < BAYS; bay++) stopDrive(bay);
+    recovering = false;
+    if (!storageFault()) fault = !safe ? "interlock" : floorClosed(0) && floorClosed(1) ? nullptr : "jam";
+  }
   if (!down) {
     pressedAt = 0;
     handled = false;
     return;
   }
+  if (!safe || cycle.phase != IDLE) {
+    pressedAt = 0;
+    handled = true;
+    return;
+  }
   if (pressedAt == 0) pressedAt = millis();
-  if (handled || millis() - pressedAt < 800 || cycle.phase != IDLE) return; // 0.8초 눌러야 동작
+  if (handled || millis() - pressedAt < 800) return;
   handled = true;
   Serial.println("복구: 바닥판을 닫고 상태를 다시 확인");
-  for (int bay = 0; bay < BAYS; bay++) servos[bay].write(SERVO_CLOSED_DEG[bay]);
-  delay(CLOSE_MOVE_MS);
-  if (floorClosed(0) && floorClosed(1)) fault = nullptr;
+  for (int bay = 0; bay < BAYS; bay++) {
+    if (!floorClosed(bay)) drive(bay, SERVO_CLOSED_DEG[bay]);
+  }
+  recovering = true;
+  recoverSince = millis();
 }
 
 // ---------------------------------------------------------------- 서버 통신 (별도 작업)
@@ -169,11 +278,11 @@ static void pollOnce() {
     b["bin"] = binPresent(bay);
   }
   JsonArray done = report["done"].to<JsonArray>();
-  for (int i = 0; i < doneCount; i++) {
+  for (int i = 0; i < stored.doneCount; i++) {
     JsonObject d = done.add<JsonObject>();
-    d["id"] = doneList[i].id;
-    d["bay"] = doneList[i].bay;
-    d["result"] = doneList[i].result;
+    d["id"] = stored.doneList[i].id;
+    d["bay"] = stored.doneList[i].bay;
+    d["result"] = resultName(stored.doneList[i].result);
   }
   xSemaphoreGive(lock);
 
@@ -181,12 +290,15 @@ static void pollOnce() {
   serializeJson(report, body);
 
   const String url = String(SERVER_URL) + "/device/poll";
+  const bool https = url.startsWith("https://");
+  if (https ? !SERVER_ROOT_CA[0] || time(nullptr) < 1700000000 :
+      !ALLOW_PLAINTEXT_LOCAL || !url.startsWith("http://")) return;
   WiFiClient plain;
   WiFiClientSecure secure;
-  secure.setInsecure(); // 시연용: 인증서를 검증하지 않는다
+  if (https) secure.setCACert(SERVER_ROOT_CA);
   HTTPClient http;
   http.setTimeout(3000);
-  const bool began = url.startsWith("https") ? http.begin(secure, url) : http.begin(plain, url);
+  const bool began = https ? http.begin(secure, url) : http.begin(plain, url);
   if (!began) return;
   http.addHeader("content-type", "application/json");
   http.addHeader("x-device-token", DEVICE_TOKEN);
@@ -202,19 +314,21 @@ static void pollOnce() {
   if (error) return;
 
   xSemaphoreTake(lock, portMAX_DELAY);
+  const StoredCycle previous = stored;
   // 서버가 받았다고 한 결과는 그만 보낸다
   for (JsonVariant ack : reply["ack"].as<JsonArray>()) {
     const uint32_t id = ack.as<uint32_t>();
     int kept = 0;
-    for (int i = 0; i < doneCount; i++)
-      if (doneList[i].id != id) doneList[kept++] = doneList[i];
-    doneCount = kept;
+    for (int i = 0; i < stored.doneCount; i++)
+      if (stored.doneList[i].id != id) stored.doneList[kept++] = stored.doneList[i];
+    stored.doneCount = kept;
   }
+  if (stored.doneCount != previous.doneCount && !saveState()) stored = previous;
   // 새 명령만 받는다. 같은 id를 두 번 실행하지 않는다.
   if (!reply["open"].isNull()) {
     const uint32_t id = reply["open"]["id"].as<uint32_t>();
     const int bay = reply["open"]["bay"].as<int>();
-    if (id != lastStartedId && id != requestedId && bay >= 0 && bay < BAYS) {
+    if (id > stored.lastStarted && id != requestedId && bay >= 0 && bay < BAYS) {
       requestedId = id;
       requestedBay = bay;
     }
@@ -228,7 +342,10 @@ static void networkTask(void *) {
       Serial.println("와이파이 연결 중…");
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
       for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(250));
-      if (WiFi.status() == WL_CONNECTED) Serial.printf("연결됨 %s\n", WiFi.localIP().toString().c_str());
+      if (WiFi.status() == WL_CONNECTED) {
+        configTime(0, 0, "pool.ntp.org", "time.google.com");
+        Serial.printf("연결됨 %s\n", WiFi.localIP().toString().c_str());
+      }
       continue;
     }
     pollOnce();
@@ -247,11 +364,23 @@ void setup() {
     pinMode(PIN_FLOOR_OPEN[bay], INPUT_PULLUP);
     pinMode(PIN_BIN[bay], INPUT_PULLUP);
     servos[bay].setPeriodHertz(50);
-    servos[bay].attach(PIN_SERVO[bay], 500, 2500);
-    servos[bay].write(SERVO_CLOSED_DEG[bay]);
   }
   pinMode(PIN_LID, INPUT_PULLUP);
   pinMode(PIN_RECOVER, INPUT_PULLUP);
+  if (!storage.begin("return-kiosk", false)) {
+    fault = "storage";
+  } else {
+    const size_t size = storage.getBytesLength("state-v1");
+    if (size && (size != sizeof(stored) || storage.getBytes("state-v1", &stored, sizeof(stored)) != sizeof(stored) ||
+        stored.doneCount < 0 || stored.doneCount > 4 || stored.activeBay < 0 || stored.activeBay >= BAYS)) {
+      stored = StoredCycle();
+      fault = "storage";
+    } else if (stored.activeId) {
+      fault = "interlock";
+      pushDone(stored.activeId, stored.activeBay, stored.dropped ? Outcome::Dropped : Outcome::Interrupted);
+    }
+  }
+  if (!fault && (!lidClosed() || !floorClosed(0) || !floorClosed(1))) fault = "interlock";
 
   // 낙하 센서: 켤 때는 빔이 막혀 있지 않다고 보고, 지금 값의 반대를 "막힘"으로 정한다.
   // 센서 종류에 따라 막혔을 때 HIGH 인지 LOW 인지가 달라서 이렇게 맞춘다.
@@ -267,7 +396,7 @@ void setup() {
 
 void loop() {
   // 서버가 요청한 열기를 시작한다
-  if (cycle.phase == IDLE && requestedBay >= 0) {
+  if (!recovering && cycle.phase == IDLE && requestedBay >= 0) {
     xSemaphoreTake(lock, portMAX_DELAY);
     const uint32_t id = requestedId;
     const int bay = requestedBay;
