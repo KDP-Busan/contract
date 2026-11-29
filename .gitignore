@@ -10,3 +10,4 @@ dist
 .keys
 .claude
 firmware/*/config.h
+.kiosk-state.json*

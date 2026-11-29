@@ -5,7 +5,7 @@
   "scripts": {
     "build": "anchor build",
     "test": "anchor test --validator legacy",
-    "test:unit": "mocha --exit -r tsx/cjs tests/wallet_link.ts tests/display_machine.ts tests/hardware.ts",
+    "test:unit": "mocha --exit -r tsx/cjs tests/wallet_link.ts tests/display_machine.ts tests/hardware.ts tests/journal.ts",
     "device:sim": "tsx scripts/device-sim.ts",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p display",
     "demo": "tsx scripts/demo.ts",
