@@ -111,12 +111,14 @@ export function startMock(getState: () => DisplayState, dispatch: Dispatch): Dri
     const { screen } = getState();
     if (screen.kind !== "processing") return;
     const pending = screen.pending;
+    const amounts = new Map(pending.map((hash, index) => [hash, campaign.rates[screen.itemTypes[index]]]));
     const total = screen.itemTypes.reduce((sum, t) => sum + campaign.rates[t], 0n);
     setTimeout(() => {
       campaign = { ...campaign, vaultBalance: campaign.vaultBalance - total };
       dispatch({
         type: "settled",
         returnIdHashes: pending,
+        amounts,
         signature: Keypair.generate().publicKey.toBase58(),
         vaultBalance: campaign.vaultBalance,
         now: Date.now(),
