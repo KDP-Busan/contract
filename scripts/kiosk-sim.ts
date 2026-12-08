@@ -23,7 +23,7 @@ import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { utils } from "@anchor-lang/core";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 
@@ -81,7 +81,7 @@ const TOKEN = process.env.KIOSK_TOKEN?.trim() ?? "";
 const DEVICE_TOKEN = process.env.DEVICE_TOKEN?.trim() ?? "";
 /** 카메라 사진 한 장의 최대 크기. */
 const MAX_FRAME_BYTES = 400_000;
-const PROTECTED = new Set(["GET /device/status", "GET /events", "POST /scanning", "POST /recognize", "POST /reset", "POST /recover-claim", "POST /resolve-drop", "POST /sim/scan", "POST /sim/intake"]);
+const PROTECTED = new Set(["GET /device/status", "GET /events", "POST /scanning", "POST /recognize", "POST /reset", "POST /recover-claim", "POST /resolve-drop", "POST /sim/scan", "POST /sim/intake", "POST /api/test/issue-claim"]);
 
 function matchesToken(provided: unknown, token: string): boolean {
   if (typeof provided !== "string") return false;
@@ -91,6 +91,9 @@ function matchesToken(provided: unknown, token: string): boolean {
 }
 /** npm run display:build 결과물. 있으면 이 서버가 화면과 연결 페이지를 직접 내준다. */
 const STATIC_DIR = join(__dirname, "..", "display", "dist");
+/** 선택: reusable-app 빌드 결과물(dist/). 지정하면 같은 HTTPS 출처에서 모바일 앱과 정산 API를 함께 서빙한다. */
+const APP_DIST_DIR = process.env.APP_DIST_DIR?.trim() ? resolve(process.env.APP_DIST_DIR.trim()) : null;
+const APP_SPA_ROUTES = new Set(["/", "/claim", "/locations", "/history", "/test-qr"]);
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -102,13 +105,24 @@ const MIME: Record<string, string> = {
 /** 압축해 둔 파일. 터널이 느려서 스크립트를 압축하지 않으면 휴대폰에서 한참 걸린다. */
 const gzipCache = new Map<string, { mtime: number; body: Buffer }>();
 
-function serveStatic(pathname: string, acceptsGzip: boolean, response: ServerResponse): boolean {
-  const file = normalize(join(STATIC_DIR, pathname === "/" ? "index.html" : pathname));
-  if (!file.startsWith(STATIC_DIR) || !existsSync(file) || !statSync(file).isFile()) return false;
+function serveFromDir(
+  dir: string,
+  relPath: string,
+  acceptsGzip: boolean,
+  response: ServerResponse,
+  extraHeaders: Record<string, string> = {},
+): boolean {
+  const dirRoot = resolve(dir);
+  const dirPrefix = dirRoot.endsWith(sep) ? dirRoot : `${dirRoot}${sep}`;
+  const file = normalize(join(dirRoot, relPath));
+  if (!file.startsWith(dirPrefix) || !existsSync(file) || !statSync(file).isFile()) return false;
   const headers: Record<string, string> = {
     "content-type": MIME[extname(file)] ?? "application/octet-stream",
     // 이름에 해시가 붙은 자산은 바뀌지 않으므로 오래 캐시한다
-    "cache-control": pathname.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    "cache-control": relPath.startsWith("/assets/") || relPath.startsWith("assets/")
+      ? "public, max-age=31536000, immutable"
+      : "no-cache",
+    ...extraHeaders,
   };
   if (!acceptsGzip) {
     response.writeHead(200, headers);
@@ -125,11 +139,40 @@ function serveStatic(pathname: string, acceptsGzip: boolean, response: ServerRes
   response.end(cached.body);
   return true;
 }
+
+function serveStatic(pathname: string, acceptsGzip: boolean, response: ServerResponse): boolean {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (APP_DIST_DIR && existsSync(APP_DIST_DIR)) {
+    if (clean === "/kiosk") {
+      return serveFromDir(STATIC_DIR, "index.html", acceptsGzip, response);
+    }
+    if (clean === "/kiosk/link.html" || clean === "/link.html") {
+      return serveFromDir(STATIC_DIR, "link.html", acceptsGzip, response);
+    }
+    if (APP_SPA_ROUTES.has(clean)) {
+      return serveFromDir(APP_DIST_DIR, "index.html", acceptsGzip, response, { "referrer-policy": "no-referrer" });
+    }
+    if (serveFromDir(APP_DIST_DIR, pathname, acceptsGzip, response, { "referrer-policy": "no-referrer" })) {
+      return true;
+    }
+  }
+  return serveFromDir(STATIC_DIR, pathname === "/" ? "index.html" : pathname, acceptsGzip, response);
+}
 /** 연결 페이지가 이 서버를 찾을 주소. 페이지 기본값(localhost:8787)과 다를 때만 QR에 넣는다. */
 const KIOSK_PUBLIC_URL = process.env.KIOSK_PUBLIC_URL;
 /** phantom 또는 solflare 로 두면 QR이 그 지갑 앱을 바로 연다. 비우면 연결 페이지에서 지갑을 고른다. */
 const LINK_QR_WALLET = process.env.LINK_QR_WALLET as WalletApp | undefined;
-const CLAIM_BASE_URL = process.env.CLAIM_BASE_URL ? new URL(process.env.CLAIM_BASE_URL) : null;
+const RAW_CLAIM_BASE = process.env.CLAIM_BASE_URL?.trim() ?? "";
+const AUTO_CLAIM_BASE = RAW_CLAIM_BASE === "auto" || (!RAW_CLAIM_BASE && Boolean(APP_DIST_DIR));
+const STATIC_CLAIM_BASE = !AUTO_CLAIM_BASE && RAW_CLAIM_BASE ? new URL(RAW_CLAIM_BASE) : null;
+function claimBaseUrl(): URL | null {
+  if (STATIC_CLAIM_BASE) return STATIC_CLAIM_BASE;
+  if (!AUTO_CLAIM_BASE) return null;
+  const pub = publicUrl();
+  if (pub) return new URL(`${pub}/claim`);
+  if (!ON_DEVNET) return new URL(`http://localhost:${PORT}/claim`);
+  return null;
+}
 /** 지갑 없이 투입한 사람이 수령 QR을 찍을 수 있는 시간(초). */
 const CLAIM_TTL_SECS = 300;
 const MAX_ITEMS = 24;
@@ -148,9 +191,10 @@ async function main() {
       (TOKEN.length < 16 || DEVICE_TOKEN.length < 16 || TOKEN === DEVICE_TOKEN)) {
     throw new Error("Devnet 및 네트워크 시연에는 서로 다른 16자 이상의 KIOSK_TOKEN과 DEVICE_TOKEN이 필요합니다");
   }
-  if (CLAIM_BASE_URL && (CLAIM_BASE_URL.username || CLAIM_BASE_URL.password || CLAIM_BASE_URL.hash ||
-      (CLAIM_BASE_URL.protocol !== "https:" && (ON_DEVNET || CLAIM_BASE_URL.protocol !== "http:" ||
-        !["localhost", "127.0.0.1"].includes(CLAIM_BASE_URL.hostname))))) {
+  const initialClaimBase = claimBaseUrl();
+  if (initialClaimBase && (initialClaimBase.username || initialClaimBase.password || initialClaimBase.hash ||
+      (initialClaimBase.protocol !== "https:" && (ON_DEVNET || initialClaimBase.protocol !== "http:" ||
+        !["localhost", "127.0.0.1"].includes(initialClaimBase.hostname))))) {
     throw new Error("CLAIM_BASE_URL은 HTTPS 앱 주소여야 합니다");
   }
   const chain = ON_DEVNET ? await loadDevnetKioskCampaign() : await setupLocalCampaign({ budget: 10_000, deviceLimit: 5_000 });
@@ -177,8 +221,9 @@ async function main() {
   };
   /** 휴대폰에서 열리는 연결 페이지 주소 (세션 정보 포함). */
   const linkPageUrl = (visit: Visit) => {
-    if (CLAIM_BASE_URL && visit.items.length === 1) {
-      const url = new URL(CLAIM_BASE_URL);
+    const claimBase = claimBaseUrl();
+    if (claimBase && visit.items.length === 1) {
+      const url = new URL(claimBase);
       url.searchParams.set("t", visit.token);
       return url.href;
     }
@@ -205,12 +250,12 @@ async function main() {
   const canAccept = () => !hasCommand() && active().items.length === 0 && !recognitionInProgress;
 
   // 공개 주소가 바뀌면 QR을 새 주소로 다시 내보낸다 (같은 세션, 주소만 교체).
-  let lastLinkBase = linkPageBase();
+  let lastLinkBase = `${linkPageBase()}|${claimBaseUrl()?.href ?? ""}`;
   setInterval(() => {
-    const base = linkPageBase();
+    const base = `${linkPageBase()}|${claimBaseUrl()?.href ?? ""}`;
     if (base === lastLinkBase) return;
     lastLinkBase = base;
-    log(`공개 주소 변경 → QR 갱신: ${base}`);
+    log(`공개 주소 변경 → QR 갱신: ${claimBaseUrl()?.href ?? linkPageBase()}`);
     emit(sessionEvent());
   }, 3000);
 
@@ -236,7 +281,7 @@ async function main() {
   function link(visit: Visit, request: LinkRequest) {
     if (!request || typeof request.sessionId !== "string" || typeof request.wallet !== "string" ||
         typeof request.signature !== "string") throw new HttpError(400, "지갑 서명 요청이 올바르지 않습니다");
-    if (CLAIM_BASE_URL && !visit.items.length) throw new HttpError(409, "먼저 용기를 반납해 주세요");
+    if (claimBaseUrl() && !visit.items.length) throw new HttpError(409, "먼저 용기를 반납해 주세요");
     const verified = verifyLinkRequest(linkSession(visit), request).toBase58();
     if (visit.recipient && visit.recipient !== verified) throw new HttpError(409, "이미 다른 지갑이 연결된 세션입니다");
     if (!visit.recipient) journal.editVisit(visit.id, (stored) => { stored.recipient = verified; });
@@ -274,10 +319,11 @@ async function main() {
   }
 
   function recognize(itemTypes: number[], delayMs: number) {
+    const claimMode = Boolean(claimBaseUrl());
     if (!canAccept()) throw new HttpError(409, "이전 방문객의 반납을 처리하고 있습니다");
-    if (!Array.isArray(itemTypes) || itemTypes.length === 0 || itemTypes.length > (CLAIM_BASE_URL ? 1 : MAX_ITEMS) ||
+    if (!Array.isArray(itemTypes) || itemTypes.length === 0 || itemTypes.length > (claimMode ? 1 : MAX_ITEMS) ||
         itemTypes.some((itemType) => !Number.isInteger(itemType) || itemType < 0 ||
-          itemType >= (CLAIM_BASE_URL ? 2 : rv.MAX_ITEM_TYPES))) {
+          itemType >= (claimMode ? 2 : rv.MAX_ITEM_TYPES))) {
       throw new HttpError(400, "보상 품목 개수 또는 형식이 맞지 않습니다");
     }
     if (expired(active())) openSession();
@@ -509,6 +555,32 @@ async function main() {
       link(visit, body?.link);
       return viewClaim(journal.visit(visit.id));
     },
+    // 스크린 없는 보드 테스트용: 운영자 인증으로 1건의 수령 QR을 즉시 발급
+    "POST /api/test/issue-claim": async (body) => {
+      const rawType = body?.item_type ?? "cup";
+      if (rawType !== "cup" && rawType !== "bowl") {
+        throw new HttpError(400, "item_type은 cup 또는 bowl이어야 합니다");
+      }
+      if (!canAccept()) throw new HttpError(409, "이전 방문객의 반납을 처리하고 있습니다");
+      recognitionInProgress = true;
+      try {
+        await admissionQuote.refresh();
+        recognitionInProgress = false;
+        recognize([rawType === "bowl" ? 1 : 0], 0);
+        void settlePending();
+      } finally {
+        recognitionInProgress = false;
+      }
+      const visit = active();
+      const item = visit.items[0];
+      return {
+        token: visit.token,
+        return_id: item.returnId,
+        item_type: rawType,
+        ...(claimBaseUrl() ? { claim_url: linkPageUrl(visit) } : {}),
+        expires_at: new Date(visit.expiresAt * 1000).toISOString(),
+      };
+    },
     // 용기가 들어와 카메라가 인식을 시작했을 때 기기가 부른다
     "POST /scanning": () => emit({ type: "scanning" }),
     // 인식 결과. scanMs를 주면 그동안 "인식 중" 화면을 먼저 보여 준다 (시연용)
@@ -580,14 +652,24 @@ async function main() {
 
   createServer(async (request, response) => {
     response.setHeader("access-control-allow-origin", "*");
-    response.setHeader("access-control-allow-headers", "content-type, x-kiosk-token, x-device-token");
-    const url = new URL(request.url ?? "/", "http://kiosk");
-    const key = `${request.method} ${url.pathname}`;
-    const authorized = !TOKEN || matchesToken(url.searchParams.get("token"), TOKEN) || matchesToken(request.headers["x-kiosk-token"], TOKEN);
+    response.setHeader("access-control-allow-headers", "content-type, authorization, x-kiosk-token, x-device-token");
     const json = (status: number, body: unknown) => {
       response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       response.end(JSON.stringify(body));
     };
+    let url: URL;
+    try {
+      url = new URL(request.url ?? "/", "http://kiosk");
+    } catch {
+      json(400, { error: "잘못된 요청 경로입니다" });
+      return;
+    }
+    const key = `${request.method} ${url.pathname}`;
+    const authHeader = typeof request.headers.authorization === "string" ? request.headers.authorization.trim() : "";
+    const bearerMatch = authHeader.match(/^bearer\s+(\S+)$/i);
+    const bearer = bearerMatch?.[1];
+    const authorized = !TOKEN || matchesToken(url.searchParams.get("token"), TOKEN) ||
+      matchesToken(request.headers["x-kiosk-token"], TOKEN) || matchesToken(bearer, TOKEN);
 
     if (request.method === "OPTIONS") {
       response.writeHead(204).end();
@@ -640,19 +722,27 @@ async function main() {
         const result = await routes[key](await readJson(request));
         json(200, result ?? { ok: true });
       } catch (e) {
-        const status = e instanceof HttpError ? e.status : e instanceof LinkError ? 400 : 500;
+        const linkStatus = e instanceof LinkError
+          ? e.code === "expired" ? 410 : e.code === "badWallet" ? 400 : 403
+          : 500;
+        const status = e instanceof HttpError ? e.status : linkStatus;
         if (status === 500) console.error(e);
         json(status, { error: (e as Error).message, code: e instanceof LinkError ? e.code : undefined });
       }
     } else if (request.method === "GET" && serveStatic(url.pathname, String(request.headers["accept-encoding"] ?? "").includes("gzip"), response)) {
-      // 화면(index.html)·연결 페이지(link.html)와 그 자산
+      // 화면(index.html)·연결 페이지(link.html)·방문객 앱(APP_DIST_DIR)과 그 자산
     } else {
       json(404, { error: "없는 경로" });
     }
   }).listen(PORT, HOST, () => {
     log(`시뮬레이터 http://localhost:${PORT}  ${ON_DEVNET ? "Devnet" : "로컬 체인"}  캠페인 ${short(campaign)}  기기 ${short(deviceKey)}`);
-    log(`연결 페이지 ${linkPageBase()}`);
-    if (existsSync(STATIC_DIR)) log(`반납기 화면 http://localhost:${PORT}/?panel`);
+    log(`연결 페이지 ${claimBaseUrl()?.href ?? linkPageBase()}`);
+    if (APP_DIST_DIR && existsSync(APP_DIST_DIR)) {
+      log(`모바일 앱(reusable-app) http://localhost:${PORT}/`);
+      if (existsSync(STATIC_DIR)) log(`반납기 화면 http://localhost:${PORT}/kiosk?panel`);
+    } else if (existsSync(STATIC_DIR)) {
+      log(`반납기 화면 http://localhost:${PORT}/?panel`);
+    }
   });
 }
 
