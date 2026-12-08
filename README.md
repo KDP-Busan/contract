@@ -242,6 +242,14 @@ npm run display:devnet   # Devnet 캠페인에 붙은 시뮬레이터(:8787) + �
 
 `CLAIM_BASE_URL=https://<방문객 앱>/claim`을 설정하면 수거 직후 `?t=`를 포함한 건별 QR을 띄운다. 앱은 `VITE_APP_MODE=devnet`으로 실행하고, 앱과 같은 출처에서 `POST /api/returns/claim/lookup`과 `POST /api/returns/claim`을 이 서버로 연결한다. 보호된 기기·운영자 경로는 기기 서버 쪽에 둔다. `CLAIM_BASE_URL`을 비우면 기존 `link.html`과 `POST /link`로 수령할 수 있다.
 
+Windows·macOS·Linux에서 `reusable-app`과 Devnet 정산 서버를 하나의 HTTPS 터널로 묶어 테스트하려면 아래 명령을 실행한다.
+
+```bash
+npm run public:app    # display·reusable-app 빌드 → HTTPS 터널(localhost.run) → 앱 + /kiosk?panel + /api/test/issue-claim 실행
+```
+
+실행하면 공개 HTTPS 앱 주소(`https://.../test-qr`), PC 키오스크 QR 화면(`http://127.0.0.1:8787/kiosk?panel&token=...`), 운영자 토큰(`KIOSK_TOKEN`)이 함께 출력된다. `CLAIM_BASE_URL=auto`와 `APP_DIST_DIR`가 자동 연결되어 무료 터널 주소가 바뀌어도 QR 주소가 자동으로 갱신된다.
+
 ### 수거와 지급 복구
 
 - 서버는 낙하 기록을 저장한 뒤 보드에 ACK를 보낸다. Devnet 원장의 기본 경로는 `.kiosk-state.json`이며, `KIOSK_STATE_FILE`로 영속 볼륨의 경로를 지정할 수 있다. 한 기기에는 이 원장을 사용하는 서버 프로세스 한 개를 둔다.

@@ -15,6 +15,7 @@
     "display:local": "bash scripts/display-local.sh",
     "display:devnet": "bash scripts/display-devnet.sh",
     "public:devnet": "bash scripts/public-devnet.sh",
+    "public:app": "node scripts/public-app-devnet.mjs",
     "devnet:deploy": "bash scripts/devnet-deploy.sh",
     "devnet:setup": "tsx scripts/devnet-setup.ts",
     "devnet:rates": "tsx scripts/devnet-rates.ts",
